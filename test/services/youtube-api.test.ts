@@ -347,3 +347,33 @@ test("getChannel: caps chapter-split tracks, not just videos", async () => {
   expect(songs.map((song) => song.title)).toEqual(["One (Set)", "Two (Set)"]);
   expect(truncated).toBe(true);
 });
+
+test("bounds concurrent video detail calls to three per API instance", async () => {
+  const api = makeApi();
+  let active = 0;
+  let peak = 0;
+  const gate = Promise.withResolvers<void>();
+  (api as unknown as { got: unknown }).got = (
+    _endpoint: string,
+    { searchParams }: { searchParams: { id: string } },
+  ) => ({
+    json: async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await gate.promise;
+      active--;
+      return { items: [videoDetail(searchParams.id)] };
+    },
+  });
+
+  const ids = ["video000001", "video000002", "video000003", "video000004"];
+  const pending = Promise.all(ids.map((id) => api.getVideo(id, false)));
+  await Bun.sleep(0);
+  const beforeRelease = active;
+  gate.resolve();
+
+  const result = await pending;
+  expect(beforeRelease).toBe(3);
+  expect(peak).toBe(3);
+  expect(result.map(([song]) => song?.url)).toEqual(ids);
+});

@@ -120,3 +120,17 @@ test("fseek: throws when nothing is playing", async () => {
 
   await expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
 });
+
+test.each(["garbage", "0", "-30"])(
+  "fseek: refuses invalid forward duration %s without touching playback",
+  async (time) => {
+    const player = playing();
+    const cmd = new ForwardSeek(fakeManager(player));
+    const { interaction } = fakeInteraction({ strings: { time } });
+
+    await expect(cmd.execute(interaction)).rejects.toThrow(
+      "invalid seek value",
+    );
+    expect(player.forwardSeek).not.toHaveBeenCalled();
+  },
+);

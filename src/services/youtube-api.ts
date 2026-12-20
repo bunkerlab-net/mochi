@@ -2,6 +2,7 @@ import getYouTubeID from "get-youtube-id";
 import got, { type Got } from "got";
 import { inject, injectable } from "inversify";
 import { parse, toSeconds } from "iso8601-duration";
+import PQueue from "p-queue";
 import { TYPES } from "../types.js";
 import {
   ONE_HOUR_IN_SECONDS,
@@ -80,6 +81,7 @@ export default class {
   private readonly youtubeKey: string;
   private readonly cache: KeyValueCacheProvider;
   private readonly got: Got;
+  private readonly videoDetailsQueue = new PQueue({ concurrency: 3 });
 
   constructor(
     @inject(TYPES.Config) config: Config,
@@ -469,10 +471,10 @@ export default class {
     };
 
     const { items: videos } = await this.cache.wrap(
-      async () =>
-        this.got("videos", p).json() as Promise<{
-          items: VideoDetailsResponse[];
-        }>,
+      () =>
+        this.videoDetailsQueue.add(() =>
+          this.got("videos", p).json<{ items: VideoDetailsResponse[] }>(),
+        ),
       p,
       {
         expiresIn: ONE_HOUR_IN_SECONDS,

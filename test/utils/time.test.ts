@@ -36,3 +36,7 @@ test("parseTime: parses a bare seconds value", () => {
 test("parseTime and prettyTime round-trip", () => {
   expect(prettyTime(parseTime("01:23:45"))).toBe("01:23:45");
 });
+
+test("prettyTime: displays whole seconds for fractional positions", () => {
+  expect(prettyTime(65.75)).toBe("01:05");
+});
