@@ -1192,3 +1192,22 @@ test("prefetch reuses one ready next-track source without changing the queue", a
     mediaResolvers.getYouTubeMediaSource = oldResolver;
   }
 });
+
+test("an advertised future start does not attempt to open the stream early", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const open = mock(async () => fakeReadable());
+  player["createReadStream"] = open;
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = async () => ({
+    ...mediaSource,
+    availableAt: Math.floor(Date.now() / 1000) + 90,
+  });
+  try {
+    await expect(player.play()).rejects.toThrow("not available yet");
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});

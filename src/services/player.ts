@@ -971,8 +971,13 @@ export default class {
     for (const delay of delays) {
       if (delay > 0) await sleep(delay);
       if (!owns()) return null;
-      const { ffmpegInput, ffmpegInputOptions, shouldCacheVideo } =
+      const { ffmpegInput, ffmpegInputOptions, shouldCacheVideo, availableAt } =
         await this.resolveYtDlpInput(song, bounds);
+      if (availableAt !== undefined) {
+        const wait = availableAt * 1000 + 1000 - Date.now();
+        if (wait > 60_000) throw new Error("The media is not available yet.");
+        if (wait > 0 && owns()) await sleep(wait);
+      }
       if (!owns()) return null;
 
       try {
@@ -999,6 +1004,7 @@ export default class {
     ffmpegInput: string;
     ffmpegInputOptions: string[];
     shouldCacheVideo: boolean;
+    availableAt: number | undefined;
   }> {
     const ffmpegInputOptions: string[] = [];
     const prefetched = this.prefetched;
@@ -1026,7 +1032,12 @@ export default class {
       ffmpegInputOptions.push("-to", options.to.toString());
     }
 
-    return { ffmpegInput, ffmpegInputOptions, shouldCacheVideo };
+    return {
+      ffmpegInput,
+      ffmpegInputOptions,
+      shouldCacheVideo,
+      availableAt: mediaSource.availableAt,
+    };
   }
 
   private resolveMediaSource(song: QueuedSong) {

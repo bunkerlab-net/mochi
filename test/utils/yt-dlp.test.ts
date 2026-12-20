@@ -556,3 +556,22 @@ test("hydrates sparse SoundCloud entries in order, dropping removed entries", as
   ]);
   expect(requests).toEqual([playlistUrl, first, removed]);
 });
+
+test("tries the format probe once and preserves the provider's availability time", async () => {
+  const flags: string[] = [];
+  execaHandler = async (_bin, args) => {
+    flags.push(args[0] ?? "");
+    if (args[0] === "--check-formats") {
+      throw execaError({ stderr: "Requested format is not available" });
+    }
+    return {
+      stdout: JSON.stringify({
+        url: "https://media.example/audio",
+        available_at: 2_000_000_000,
+      }),
+    };
+  };
+  const media = await ytdlp.getYouTubeMediaSource("abcdefghijk");
+  expect(flags).toEqual(["--check-formats", "--no-check-formats"]);
+  expect(media.availableAt).toBe(2_000_000_000);
+});

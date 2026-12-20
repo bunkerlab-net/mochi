@@ -16,6 +16,7 @@ interface YtDlpMediaDownload {
   readonly acodec?: string;
   readonly vcodec?: string;
   readonly http_headers?: Record<string, string | null | undefined>;
+  readonly available_at?: number;
 }
 
 interface YtDlpResponse extends YtDlpMediaDownload {
@@ -28,6 +29,7 @@ export interface YtDlpMediaSource {
   readonly url: string;
   readonly headers: Record<string, string>;
   readonly isLive: boolean;
+  readonly availableAt?: number;
 }
 
 export interface YtDlpMixEntry {
@@ -340,25 +342,44 @@ const extractMediaSource = async (
   logger.debug("yt-dlp", `resolving media source for ${url}`);
 
   try {
-    const { stdout } = await execa(
-      getExecutable(),
-      [
-        "--dump-single-json",
-        "--no-playlist",
-        "--skip-download",
-        "--no-warnings",
-        "--no-cache-dir",
-        "-f",
-        "bestaudio/best",
-        "-S",
-        "proto:https",
-        ...extraArgs,
-        url,
-      ],
-      {
-        timeout: YT_DLP_EXTRACT_TIMEOUT_MS,
-      },
-    );
+    const args = [
+      "--dump-single-json",
+      "--no-playlist",
+      "--skip-download",
+      "--no-warnings",
+      "--no-cache-dir",
+      "-f",
+      "bestaudio/best",
+      "-S",
+      "proto:https",
+      ...extraArgs,
+      url,
+    ];
+    const getOutput = async (probe: boolean) =>
+      (
+        await execa(
+          getExecutable(),
+          [probe ? "--check-formats" : "--no-check-formats", ...args],
+          {
+            timeout: YT_DLP_EXTRACT_TIMEOUT_MS,
+          },
+        )
+      ).stdout;
+
+    let stdout: string;
+    try {
+      stdout = await getOutput(true);
+    } catch (error: unknown) {
+      if (
+        !isExecaError(error) ||
+        !/Requested format is not available/i.test(error.stderr ?? "")
+      ) {
+        throw error;
+      }
+      // Probing can hide an expiring URL's real HTTP status. Retry resolution
+      // once without the probe so FFmpeg can make that distinction.
+      stdout = await getOutput(false);
+    }
 
     const response = JSON.parse(stdout) as YtDlpResponse;
     const download = response.requested_downloads?.at(0) ?? response;
@@ -367,8 +388,14 @@ const extractMediaSource = async (
       throw new Error("yt-dlp did not return a playable media URL.");
     }
 
+    const availableAt = download.available_at ?? response.available_at;
     return {
       url: download.url,
+      ...(typeof availableAt === "number" &&
+      Number.isFinite(availableAt) &&
+      availableAt > 0
+        ? { availableAt }
+        : {}),
       headers: normalizeHeaders(download.http_headers ?? response.http_headers),
       isLive: Boolean(response.is_live ?? response.live_status === "is_live"),
     };
