@@ -3,6 +3,7 @@ import {
   type ChatInputCommandInteraction,
   type GuildMember,
   type GuildTextBasedChannel,
+  escapeMarkdown,
   MessageFlags,
 } from "discord.js";
 import { inject, injectable } from "inversify";
@@ -20,6 +21,7 @@ import { NoNextTrackError } from "../utils/errors.js";
 import { getGuildSettings } from "../utils/get-guild-settings.js";
 import { getGuild, getGuildId, getMemberUserId } from "../utils/interaction.js";
 import logger from "../utils/logger.js";
+import { trimTrackEdges } from "../utils/trim-track-edges.js";
 import type Autoplay from "./autoplay.js";
 import type Config from "./config.js";
 import type KeyValueCacheProvider from "./key-value-cache.js";
@@ -454,15 +456,23 @@ export default class AddQueryToQueue {
       msg = ` (${msg})`;
     }
 
-    if (newSongs.length === 1) {
-      return interaction.editReply(
-        `hai, **${firstSong.title}** added to the${addToFrontOfQueue ? " front of the" : ""} queue${skipCurrentTrack ? " and current track skipped" : ""}${msg}`,
-      );
-    } else {
-      return interaction.editReply(
-        `hai, **${firstSong.title}** and ${newSongs.length - 1} other songs were added to the${addToFrontOfQueue ? " front of the" : ""} queue${skipCurrentTrack ? " and current track skipped" : ""}${msg}`,
-      );
-    }
+    const prefix = "hai, **";
+    const queuePosition = addToFrontOfQueue ? " front of the" : "";
+    const skip = skipCurrentTrack ? " and current track skipped" : "";
+    const suffix =
+      newSongs.length === 1
+        ? `** added to the${queuePosition} queue${skip}${msg}`
+        : `** and ${newSongs.length - 1} other songs were added to the${queuePosition} queue${skip}${msg}`;
+    const title = escapeMarkdown(firstSong.title);
+    const allowed = Math.max(0, 2000 - prefix.length - suffix.length);
+    const visibleTitle =
+      title.length <= allowed
+        ? title
+        : `${title.slice(0, Math.max(0, allowed - 1)).replace(/\\+$/, "")}…`;
+    return interaction.editReply({
+      content: `${prefix}${visibleTitle}${suffix}`.slice(0, 2000),
+      allowedMentions: { parse: [] },
+    });
   }
 
   private async skipNonMusicSegments(song: SongMetadata) {
@@ -520,37 +530,6 @@ export default class AddQueryToQueue {
           expiresIn: ONE_HOUR_IN_SECONDS,
         },
       )) ?? [];
-    const skipSegments = segments
-      .sort((a, b) => a.startTime - b.startTime)
-      .reduce(
-        (
-          acc: Array<{ startTime: number; endTime: number }>,
-          { startTime, endTime },
-        ) => {
-          const previousSegment = acc[acc.length - 1];
-          // If segments overlap merge
-          if (previousSegment && previousSegment.endTime > startTime) {
-            previousSegment.endTime = endTime;
-          } else {
-            acc.push({ startTime, endTime });
-          }
-
-          return acc;
-        },
-        [],
-      );
-
-    const intro = skipSegments[0];
-    const outro = skipSegments.at(-1);
-    if (outro && outro?.endTime >= song.length - 2) {
-      song.length -= outro.endTime - outro.startTime;
-    }
-
-    if (intro && intro.startTime <= 2) {
-      song.offset = Math.floor(intro.endTime);
-      song.length -= song.offset;
-    }
-
-    return song;
+    return trimTrackEdges(song, segments);
   }
 }

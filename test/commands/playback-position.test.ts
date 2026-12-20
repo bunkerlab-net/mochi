@@ -134,3 +134,16 @@ test.each(["garbage", "0", "-30"])(
     expect(player.forwardSeek).not.toHaveBeenCalled();
   },
 );
+
+test.each(["garbage", "--1", "1::30", "-10"])(
+  "seek: rejects invalid absolute position %s",
+  async (time) => {
+    const player = playing();
+    const cmd = new Seek(fakeManager(player));
+    const { interaction } = fakeInteraction({ strings: { time } });
+    await expect(cmd.execute(interaction)).rejects.toThrow(
+      "invalid seek value",
+    );
+    expect(player.seek).not.toHaveBeenCalled();
+  },
+);

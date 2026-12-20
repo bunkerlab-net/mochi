@@ -33,6 +33,7 @@ import {
 import {
   getSoundCloudMediaSource,
   getYouTubeMediaSource,
+  type YtDlpMediaSource,
 } from "../utils/yt-dlp.js";
 import type Autoplay from "./autoplay.js";
 import { cacheTranscode } from "./cache-transcode.js";
@@ -84,6 +85,13 @@ const AUTOPLAY_BATCH = 10;
 // Buffer a small cushion of transcoded audio before starting playback so a
 // brief source/network stall at the start of a track doesn't cause a dropout.
 // Capped by PREBUFFER_MAX_WAIT_MS so a slow or dead source can't hang playback.
+function isForbiddenStartup(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /(?:server returned|HTTP error)\s+403\b/i.test(error.message)
+  );
+}
+
 const PREBUFFER_BYTES = 128 * 1024;
 const PREBUFFER_MAX_WAIT_MS = 8_000;
 
@@ -144,9 +152,15 @@ export default class {
 
   private readonly channelToSpeakingUsers: Map<string, Set<string>> = new Map();
   private hasRegisteredVoiceActivityListener = false;
+  private voiceActivityVolume: number | undefined;
   private persistenceFrozen = false;
   private playbackGeneration = 0;
   private connectionGeneration = 0;
+  private prefetched?: {
+    song: QueuedSong;
+    expiresAt: number;
+    result?: YtDlpMediaSource;
+  };
   private pendingConnection:
     { channelId: string; promise: Promise<void> } | undefined;
   private historyTrackId = 0;
@@ -169,6 +183,7 @@ export default class {
       getSoundCloudMediaSource,
     },
     public readonly listeningSession?: ListeningSession,
+    private readonly playingMessageUpdateIntervalSeconds = 5,
   ) {
     this.fileCache = fileCache;
     this.guildId = guildId;
@@ -316,6 +331,7 @@ export default class {
     this.playbackGeneration++;
     this.connectionGeneration++;
     this.pendingConnection = undefined;
+    delete this.prefetched;
     if (this.voiceConnection) {
       if (this.status === STATUS.PLAYING) {
         this.pause();
@@ -331,6 +347,7 @@ export default class {
       this.audioResource = null;
       this.currentChannel = undefined;
       this.channelToSpeakingUsers.clear();
+      this.voiceActivityVolume = undefined;
       this.hasRegisteredVoiceActivityListener = false;
     }
     this.listeningSession?.finish(reason);
@@ -640,17 +657,21 @@ export default class {
       turnDownVolumeWhenPeopleSpeak,
       turnDownVolumeWhenPeopleSpeakTarget,
     } = guildSettings;
-    if (!turnDownVolumeWhenPeopleSpeak || !this.voiceConnection) {
+    const { voiceConnection, currentChannel } = this;
+    if (!turnDownVolumeWhenPeopleSpeak || !voiceConnection || !currentChannel) {
       return;
     }
 
-    this.voiceConnection.receiver.speaking.on("start", (userId: string) => {
-      if (!this.currentChannel) {
+    const ownsVoiceActivity = () =>
+      this.voiceConnection === voiceConnection &&
+      this.currentChannel === currentChannel;
+    voiceConnection.receiver.speaking.on("start", (userId: string) => {
+      if (!ownsVoiceActivity()) {
         return;
       }
 
-      const member = this.currentChannel.members.get(userId);
-      const channelId = this.currentChannel?.id;
+      const member = currentChannel.members.get(userId);
+      const channelId = currentChannel.id;
 
       if (member) {
         if (!this.channelToSpeakingUsers.has(channelId)) {
@@ -665,20 +686,9 @@ export default class {
       );
     });
 
-    this.voiceConnection.receiver.speaking.on("end", (userId: string) => {
-      if (!this.currentChannel) {
-        return;
-      }
-
-      const member = this.currentChannel.members.get(userId);
-      const channelId = this.currentChannel.id;
-      if (member) {
-        if (!this.channelToSpeakingUsers.has(channelId)) {
-          this.channelToSpeakingUsers.set(channelId, new Set());
-        }
-
-        this.channelToSpeakingUsers.get(channelId)?.delete(member.id);
-      }
+    voiceConnection.receiver.speaking.on("end", (userId: string) => {
+      if (!ownsVoiceActivity()) return;
+      this.channelToSpeakingUsers.get(currentChannel.id)?.delete(userId);
 
       this.suppressVoiceWhenPeopleAreSpeaking(
         turnDownVolumeWhenPeopleSpeakTarget,
@@ -696,11 +706,10 @@ export default class {
     const speakingUsers = this.channelToSpeakingUsers.get(
       this.currentChannel.id,
     );
-    if (speakingUsers && speakingUsers.size > 0) {
-      this.setVolume(turnDownVolumeWhenPeopleSpeakTarget);
-    } else {
-      this.setVolume(this.defaultVolume);
-    }
+    this.voiceActivityVolume = speakingUsers?.size
+      ? turnDownVolumeWhenPeopleSpeakTarget
+      : undefined;
+    this.setAudioPlayerVolume();
   }
 
   canGoForward(skip: number) {
@@ -847,14 +856,14 @@ export default class {
   setVolume(level: number): void {
     // Level should be a number between 0 and 100 = 0% => 100%
     this.volume = level;
-    this.setAudioPlayerVolume(level);
+    this.setAudioPlayerVolume();
     this.save();
-    this.reconcileVolumeMode(level);
+    this.reconcileVolumeMode(this.getVolume());
   }
 
   getVolume(): number {
     // Only use default volume if player volume is not already set (in the event of a reconnect we shouldn't reset)
-    return this.volume ?? this.defaultVolume;
+    return this.voiceActivityVolume ?? this.volume ?? this.defaultVolume;
   }
 
   // ffmpeg already encodes Opus; with volume at 100 and ducking off we hand the
@@ -947,20 +956,40 @@ export default class {
       }
     }
 
-    const { ffmpegInput, ffmpegInputOptions, shouldCacheVideo } =
-      await this.resolveYtDlpInput(song, options);
+    return this.openRemoteAudio(song, options, cacheKey, owns);
+  }
 
-    // A stop, seek or skip may have happened during yt-dlp resolution.
-    if (!owns()) {
-      return null;
+  private async openRemoteAudio(
+    song: QueuedSong,
+    bounds: { seek?: number | undefined; to?: number | undefined },
+    cacheKey: string,
+    owns: () => boolean,
+  ): Promise<Readable | null> {
+    // The signed URL may expire between lookup and FFmpeg opening the stream.
+    // Renew through the same provider, never loop on a persistent refusal.
+    const delays = [0, 300, 900];
+    for (const delay of delays) {
+      if (delay > 0) await sleep(delay);
+      if (!owns()) return null;
+      const { ffmpegInput, ffmpegInputOptions, shouldCacheVideo } =
+        await this.resolveYtDlpInput(song, bounds);
+      if (!owns()) return null;
+
+      try {
+        return await this.createReadStream({
+          url: ffmpegInput,
+          cacheKey,
+          ffmpegInputOptions,
+          cache: shouldCacheVideo,
+        });
+      } catch (error: unknown) {
+        if (!owns()) return null;
+        if (delay === delays.at(-1) || !isForbiddenStartup(error)) {
+          throw error;
+        }
+      }
     }
-
-    return this.createReadStream({
-      url: ffmpegInput,
-      cacheKey,
-      ffmpegInputOptions,
-      cache: shouldCacheVideo,
-    });
+    return null;
   }
 
   private async resolveYtDlpInput(
@@ -972,10 +1001,14 @@ export default class {
     shouldCacheVideo: boolean;
   }> {
     const ffmpegInputOptions: string[] = [];
+    const prefetched = this.prefetched;
     const mediaSource =
-      song.source === MediaSource.SoundCloud
-        ? await this.mediaResolvers.getSoundCloudMediaSource(song.url)
-        : await this.mediaResolvers.getYouTubeMediaSource(song.url);
+      prefetched?.song === song &&
+      prefetched.expiresAt > Date.now() &&
+      prefetched.result
+        ? prefetched.result
+        : await this.resolveMediaSource(song);
+    if (prefetched?.song === song) delete this.prefetched;
     const ffmpegInput = mediaSource.url;
     const shouldCacheVideo =
       !mediaSource.isLive && song.length < 30 * 60 && !options.seek;
@@ -996,6 +1029,52 @@ export default class {
     return { ffmpegInput, ffmpegInputOptions, shouldCacheVideo };
   }
 
+  private resolveMediaSource(song: QueuedSong) {
+    return song.source === MediaSource.SoundCloud
+      ? this.mediaResolvers.getSoundCloudMediaSource(song.url)
+      : this.mediaResolvers.getYouTubeMediaSource(song.url);
+  }
+
+  private async prefetchNextSongIfDue(): Promise<void> {
+    const current = this.getCurrent();
+    const next = this.getQueue()[0];
+    if (
+      !current ||
+      current.isLive ||
+      current.length - this.positionInSeconds > 60 ||
+      !next ||
+      next.isLive ||
+      next.source === MediaSource.HLS ||
+      (this.prefetched?.song === next && this.prefetched.expiresAt > Date.now())
+    ) {
+      return;
+    }
+    const pending: {
+      song: QueuedSong;
+      expiresAt: number;
+      result?: YtDlpMediaSource;
+    } = {
+      song: next,
+      expiresAt: Date.now() + 10 * 60_000,
+    };
+    this.prefetched = pending;
+    try {
+      if (
+        await this.fileCache.getEntryFor(
+          this.getHashForCache(this.getCacheKey(next)),
+        )
+      )
+        return;
+      if (this.prefetched !== pending || this.getQueue()[0] !== next) return;
+      const result = await this.resolveMediaSource(next);
+      if (this.prefetched === pending && this.getQueue()[0] === next) {
+        pending.result = result;
+      }
+    } catch {
+      // A failed speculative lookup must not interrupt current playback.
+    }
+  }
+
   private startTrackingPosition(initalPosition?: number): void {
     if (initalPosition !== undefined) {
       this.positionInSeconds = initalPosition;
@@ -1007,7 +1086,12 @@ export default class {
 
     this.playPositionInterval = setInterval(() => {
       this.positionInSeconds++;
-      if (this.positionInSeconds % 5 === 0) this.refreshPlayingMessage();
+      if (this.positionInSeconds % 5 === 0) void this.prefetchNextSongIfDue();
+      if (
+        this.positionInSeconds % this.playingMessageUpdateIntervalSeconds ===
+        0
+      )
+        this.refreshPlayingMessage();
       // Persist position periodically so a crash mid-track resumes close to
       // where it left off (a graceful shutdown flushes the exact position).
       if (this.positionInSeconds % 15 === 0) {
@@ -1285,6 +1369,8 @@ export default class {
 
   private async finishQueue(): Promise<void> {
     logger.info("player", "reached end of queue");
+    this.playbackGeneration++;
+    this.stopTrackingPosition();
     this.listeningSession?.endTrack("completed");
     this.historySong = null;
     this.status = STATUS.IDLE;

@@ -1,4 +1,5 @@
 import { inject, injectable } from "inversify";
+import type Config from "../services/config.js";
 import type Autoplay from "../services/autoplay.js";
 import type FileCacheProvider from "../services/file-cache.js";
 import ListeningSession from "../services/listening-session.js";
@@ -17,6 +18,7 @@ export default class {
     @inject(TYPES.Services.Autoplay) autoplay: Autoplay,
     @inject(TYPES.Services.SessionHistoryStore)
     private readonly historyStore?: SessionHistoryStore,
+    @inject(TYPES.Config) private readonly config?: Config,
   ) {
     this.guildPlayers = new Map();
     this.fileCache = fileCache;
@@ -33,6 +35,7 @@ export default class {
         this.autoplay,
         undefined,
         this.historyStore && new ListeningSession(guildId, this.historyStore),
+        this.config?.PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
       );
 
       this.guildPlayers.set(guildId, player);

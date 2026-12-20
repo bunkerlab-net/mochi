@@ -1123,3 +1123,72 @@ test("records owned Playing events, preserves a paused seek, and closes history 
   expect(session.snapshot()?.entries[0]?.status).toBe("stopped");
   expect(save).toHaveBeenCalled();
 });
+
+test("voice ducking never overwrites persisted user volume or accepts stale speakers", () => {
+  const player = makePlayer();
+  const member = { id: "u1" };
+  player.voiceConnection = makeVoiceConnection() as never;
+  player.currentChannel = {
+    id: "vc-1",
+    members: new Map([["u1", member]]),
+  } as never;
+  player.setVolume(57);
+  player.registerVoiceActivityListener({
+    turnDownVolumeWhenPeopleSpeak: true,
+    turnDownVolumeWhenPeopleSpeakTarget: 15,
+  } as never);
+  const oldStart = speakingHandlers["start"];
+  oldStart?.("u1");
+  expect(player.getVolume()).toBe(15);
+  expect(player.serialize().volume).toBe(57);
+  speakingHandlers["end"]?.("u1");
+  expect(player.getVolume()).toBe(57);
+  player.voiceConnection = makeVoiceConnection() as never;
+  oldStart?.("u1");
+  expect(player.getVolume()).toBe(57);
+});
+
+test("a temporary FFmpeg 403 renews the source URL once before playing", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const open = mock()
+    .mockRejectedValueOnce(new Error("Server returned 403 Forbidden"))
+    .mockResolvedValueOnce(fakeReadable());
+  player["createReadStream"] = open;
+  const oldResolver = mediaResolvers.getYouTubeMediaSource;
+  const resolve = mock(async () => mediaSource);
+  mediaResolvers.getYouTubeMediaSource = resolve;
+  try {
+    await player.play();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(player.status).toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = oldResolver;
+  }
+});
+
+test("prefetch reuses one ready next-track source without changing the queue", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "current" }));
+  const next = song({ url: "next" });
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const oldResolver = mediaResolvers.getYouTubeMediaSource;
+  const resolve = mock(async () => mediaSource);
+  mediaResolvers.getYouTubeMediaSource = resolve;
+  try {
+    const prefetch = player["prefetchNextSongIfDue"] as () => Promise<void>;
+    await prefetch.call(player);
+    await prefetch.call(player);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(player.getCurrent()?.url).toBe("current");
+    await player.forward(1);
+    expect(player.getCurrent()?.url).toBe("next");
+    expect(resolve).toHaveBeenCalledTimes(1);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = oldResolver;
+  }
+});

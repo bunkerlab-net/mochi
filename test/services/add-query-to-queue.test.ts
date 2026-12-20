@@ -91,7 +91,9 @@ const interaction = () => {
       deferArgs.push(a);
     },
     editReply: async (m: unknown) => {
-      replies.push(m);
+      replies.push(
+        typeof m === "object" && m !== null && "content" in m ? m.content : m,
+      );
     },
   } as unknown as ChatInputCommandInteraction;
   return { interaction: obj, replies, deferArgs };
