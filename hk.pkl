@@ -1,7 +1,7 @@
 // https://hk.jdx.dev
-amends "package://github.com/jdx/hk/releases/download/v2.7.0/hk@2.7.0#/Config.pkl"
+amends "hk:/Config.pkl"
 
-import "package://github.com/jdx/hk/releases/download/v2.7.0/hk@2.7.0#/Builtins.pkl"
+import "hk:/Builtins.pkl"
 
 local linters = new Mapping<String, Step> {
   // https://hk.jdx.dev/builtins.html
@@ -12,7 +12,8 @@ local linters = new Mapping<String, Step> {
   }
   ["bun_format"] {
     depends = List("bun_lint", "sort_package_json")
-    glob = List("src/**/*.ts", "test/**/*.ts", "drizzle.config.ts", "package.json", ".release-it.json")
+    glob =
+      List("src/**/*.ts", "test/**/*.ts", "drizzle.config.ts", "package.json", ".release-it.json")
     check = "bun fmt --check {{ files }}"
     fix = "bun fmt {{ files }}"
   }
@@ -40,8 +41,10 @@ local linters = new Mapping<String, Step> {
   // }
   // Format Pickle files
   ["pkl_format"] = Builtins.pkl_format
-  // Lint Pickle files
-  ["pkl_lint"] = Builtins.pkl
+  // Lint Pickle files. The external reader lets pkl resolve the hk: imports above.
+  ["pkl_lint"] = (Builtins.pkl) {
+    check = "pkl eval --external-module-reader 'hk=hk read' {{files}} >/dev/null"
+  }
   // Format Shell files
   // Ensure `package.json` keys are sorted alphabetically
   ["sort_package_json"] = (Builtins.sort_package_json) {
