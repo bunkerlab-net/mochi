@@ -42,6 +42,9 @@ const fakePlayer = (overrides: Record<string, unknown> = {}) => {
   return {
     getCurrent: () => current,
     getQueue: () => [],
+    getCurrentQueueEntryId: () => 1,
+    prepareAudio: mock(() => {}),
+    ensureVoiceConnectionReady: mock(async () => ({})),
     queueSize: () => 0,
     getPosition: () => 0,
     getVolume: () => 100,
@@ -63,6 +66,7 @@ const make = (opts: {
   sponsorblock?: boolean;
   wrap?: (f: () => unknown) => Promise<unknown>;
   autoplay?: unknown;
+  sessionPlayer?: unknown;
 }) =>
   new AddQueryToQueue(
     { getSongs: opts.getSongs } as never,
@@ -73,6 +77,7 @@ const make = (opts: {
     } as never,
     { wrap: opts.wrap ?? (async (f: () => unknown) => f()) } as never,
     (opts.autoplay ?? { getYouTubeMixSongs: async () => [] }) as never,
+    opts.sessionPlayer as never,
   );
 
 const interaction = () => {
@@ -91,7 +96,9 @@ const interaction = () => {
       deferArgs.push(a);
     },
     editReply: async (m: unknown) => {
-      replies.push(m);
+      replies.push(
+        typeof m === "object" && m !== null && "content" in m ? m.content : m,
+      );
     },
   } as unknown as ChatInputCommandInteraction;
   return { interaction: obj, replies, deferArgs };
@@ -623,4 +630,51 @@ test("mix: keeps a resolution notice when no mix could be built", async () => {
   const reply = replies.at(-1) as string;
   expect(reply).toContain("only the first 2 tracks were added");
   expect(reply).toContain("only available for YouTube");
+});
+
+test("a failed voice handshake does not add or start the request", async () => {
+  const player = fakePlayer({
+    connect: mock(async () => {
+      throw new Error("join refused");
+    }),
+  });
+  const cmd = make({ getSongs: async () => [[song()], ""], player });
+  const { interaction: i } = interaction();
+  await expect(cmd.addToQueue({ ...baseArgs, interaction: i })).rejects.toThrow(
+    "join refused",
+  );
+  expect(player.add).not.toHaveBeenCalled();
+  expect(player.play).not.toHaveBeenCalled();
+});
+
+test("an ephemeral queue receipt never publishes a shared card", async () => {
+  settings = { playlistLimit: 50, queueAddResponseEphemeral: true };
+  const attachToReply = mock(async () => {});
+  const cmd = make({
+    getSongs: async () => [[song()], ""],
+    player: fakePlayer(),
+    sessionPlayer: { attachToReply },
+  });
+  const { interaction: i } = interaction();
+  Object.assign(i, { channel: { guild: i.guild, isTextBased: () => true } });
+  await cmd.addToQueue({ ...baseArgs, interaction: i });
+  expect(attachToReply).not.toHaveBeenCalled();
+});
+
+test("failed shared-card publication warns without enqueueing twice", async () => {
+  const player = fakePlayer();
+  const attachToReply = mock(async () => {
+    throw new Error("no channel permissions");
+  });
+  const cmd = make({
+    getSongs: async () => [[song()], ""],
+    player,
+    sessionPlayer: { attachToReply },
+  });
+  const { interaction: i, replies } = interaction();
+  Object.assign(i, { channel: { guild: i.guild, isTextBased: () => true } });
+  await cmd.addToQueue({ ...baseArgs, interaction: i });
+  expect(attachToReply).toHaveBeenCalledTimes(1);
+  expect(player.add).toHaveBeenCalledTimes(1);
+  expect(replies.at(-1)).toContain("The player card could not be shown");
 });

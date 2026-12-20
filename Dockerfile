@@ -13,9 +13,9 @@ RUN apk add --no-cache \
     py3-pip \
     && python3 -m venv /opt/yt-dlp \
     && if [ -n "${YT_DLP_VERSION}" ]; then \
-        /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp==${YT_DLP_VERSION}"; \
+        /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]==${YT_DLP_VERSION}"; \
     else \
-        /opt/yt-dlp/bin/pip install --no-cache-dir yt-dlp; \
+        /opt/yt-dlp/bin/pip install --no-cache-dir "yt-dlp[default]"; \
     fi \
     && ln -s /opt/yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp \
     && chown -R bun:bun /opt/yt-dlp
@@ -39,6 +39,10 @@ COPY patches ./patches
 RUN bun install --frozen-lockfile --production
 
 FROM base AS runner
+
+# yt-dlp uses Node 26 only for YouTube EJS; Mochi itself runs on Bun.
+RUN apk add --no-cache 'nodejs-current~26'
+ENV MOCHI_YT_DLP_JS_RUNTIME=node:/usr/bin/node
 
 # Run as the image's baked-in non-root "bun" user (uid 1000). Setting USER before
 # WORKDIR means both directories below are created owned by bun: /data holds the

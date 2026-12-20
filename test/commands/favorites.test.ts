@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, expect, mock, test } from "bun:test";
-import type { AutocompleteInteraction } from "discord.js";
+import type { APIEmbedField, AutocompleteInteraction } from "discord.js";
 import { eq } from "drizzle-orm";
 import { db, runMigrations } from "../../src/db/index.js";
 import { favoriteQuery } from "../../src/db/schema.js";
@@ -8,9 +8,15 @@ import { fakeInteraction } from "../helpers/discord.js";
 // Pagination.djs renders to a live Discord interaction; stub it so the
 // populated "list" branch runs without a real paginator.
 let renderCount = 0;
+let renderedFields: APIEmbedField[];
+let pageSize: number;
 mock.module("pagination.djs", () => ({
   Pagination: class {
-    setFields() {
+    constructor(_interaction: unknown, options: { limit: number }) {
+      pageSize = options.limit;
+    }
+    setFields(fields: APIEmbedField[]) {
+      renderedFields = fields;
       return this;
     }
     paginateFields() {
@@ -263,4 +269,48 @@ test("autocomplete: caps results at 25", async () => {
   await autocomplete(interaction);
 
   expect((responses[0] as unknown[]).length).toBe(25);
+});
+
+test.each([
+  [" ", "some music", "favorite name"],
+  ["a".repeat(101), "some music", "favorite name"],
+  ["name", " ", "favorite query"],
+])("create rejects invalid input %p %p", async (name, query, reason) => {
+  const { interaction } = fakeInteraction({
+    subcommand: "create",
+    strings: { name, query },
+  });
+  await expect(makeCmd().execute(interaction)).rejects.toThrow(reason);
+  expect(db.select().from(favoriteQuery).all()).toEqual([]);
+});
+
+test("list bounds oversized legacy fields, retains attribution and budgets each page", async () => {
+  for (let i = 0; i < 6; i++)
+    insert(`old-${i}-${"a".repeat(275)}`, { query: "q".repeat(1500) });
+  const { interaction } = fakeInteraction({ subcommand: "list" });
+  await makeCmd().execute(interaction);
+  const first = renderedFields[0];
+  expect(first?.name).toHaveLength(256);
+  expect(first?.value).toHaveLength(1024);
+  expect(first?.value.endsWith(" (<@user-1>)")).toBe(true);
+  expect(pageSize).toBe(4);
+});
+
+test("autocomplete suppresses oversized legacy names without removing typed lookup", async () => {
+  const oversized = "a".repeat(101);
+  insert(oversized);
+  insert("valid");
+  const { interaction, responses } = fakeInteraction({
+    subcommand: "use",
+    strings: { name: "" },
+  });
+  await autocomplete(interaction);
+  expect(responses).toEqual([[{ name: "valid", value: "valid" }]]);
+  const { interaction: typed } = fakeInteraction({
+    subcommand: "use",
+    strings: { name: oversized },
+  });
+  const addToQueue = mock(async () => {});
+  await makeCmd(addToQueue).execute(typed);
+  expect(addToQueue).toHaveBeenCalled();
 });

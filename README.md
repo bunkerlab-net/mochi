@@ -128,6 +128,16 @@ Mochi logs through [pino](https://getpino.io). Two environment variables control
 
 Mochi limits the total cache size to ~2 GB by default. Change it with `CACHE_LIMIT`, e.g. `CACHE_LIMIT=512MB` or `CACHE_LIMIT=10GB`.
 
+### Optional YouTube sign-in
+
+Mochi uses public YouTube access by default. The Docker image includes Node 26 for yt-dlp’s YouTube JavaScript support only; the bot still runs on Bun. Source installs can set `MOCHI_YT_DLP_JS_RUNTIME=node:/path/to/node` if Node is not on `PATH`. An operator can set `YT_DLP_COOKIES_PATH` to a privately mounted, read-only cookie file for their own YouTube account. Do not commit or share this file. Mochi gives yt-dlp a private temporary copy and removes it after use. This setting does not apply to SoundCloud. If the original recording is unavailable because of an age requirement, Mochi can try a matching, separately public recording without any account cookies; it never tries to lift the original restriction.
+
+### Shared player and listening history
+
+Mochi adds shared controls to an eligible public queue reply. Ephemeral queue replies stay private. Controls follow the server’s existing playback permissions, and the session history stays in the channel where the player was posted. `PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS` controls progress updates (positive whole seconds; default `5`).
+
+Listening history is stored in the same local SQLite database as settings and saved queues. Startup applies an additive Drizzle migration and recovers interrupted sessions; no database reset, Prisma, or separate database server is required. Keep the existing data volume when upgrading.
+
 ### yt-dlp
 
 Mochi uses `yt-dlp` to resolve playable YouTube and SoundCloud media URLs. The Docker image bundles it. For source installs, put `yt-dlp` on your `PATH` or set `YT_DLP_PATH`.

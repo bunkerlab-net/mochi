@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
+  readFileSync,
+  statSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -497,4 +500,129 @@ test("prepareYtDlp: continues when the update failed but a version remains", asy
   await expect(
     prepareYtDlp({ YT_DLP_AUTO_UPDATE: true } as never),
   ).resolves.toBeUndefined();
+});
+
+test("types a removed track distinctly from a temporary provider failure", async () => {
+  execaHandler = async () => {
+    throw execaError({ stderr: "[soundcloud] HTTP Error 410: Gone" });
+  };
+  await expect(
+    ytdlp.getSoundCloudMediaSource("https://soundcloud.com/u/gone"),
+  ).rejects.toBeInstanceOf(ytdlp.YtDlpMediaUnavailableError);
+
+  execaHandler = async () => {
+    throw execaError({ stderr: "[soundcloud] HTTP Error 503" });
+  };
+  await expect(
+    ytdlp.getSoundCloudMediaSource("https://soundcloud.com/u/available"),
+  ).rejects.not.toBeInstanceOf(ytdlp.YtDlpMediaUnavailableError);
+});
+
+test("hydrates sparse SoundCloud entries in order, dropping removed entries", async () => {
+  const playlistUrl = "https://soundcloud.com/user/sets/set";
+  const first = "https://soundcloud.com/user/first";
+  const removed = "https://soundcloud.com/user/gone";
+  const last = "https://soundcloud.com/user/last";
+  const requests: string[] = [];
+  execaHandler = async (_file, args) => {
+    const url = args.at(-1) ?? "";
+    requests.push(url);
+    if (url === playlistUrl) {
+      return {
+        stdout: JSON.stringify({
+          entries: [
+            null,
+            { url: first },
+            { url: removed },
+            { url: last, title: "Last", duration: 20 },
+          ],
+        }),
+      };
+    }
+    if (url === removed) {
+      throw execaError({ stderr: "[soundcloud] HTTP Error 404: Not Found" });
+    }
+    return {
+      stdout: JSON.stringify({
+        url: "https://media.example/signed",
+        title: "First",
+        duration: 45,
+      }),
+    };
+  };
+  const result = await ytdlp.getSoundCloudSongs(playlistUrl, 4);
+  expect(
+    result.tracks.map(({ url, title, duration }) => ({ url, title, duration })),
+  ).toEqual([
+    { url: first, title: "First", duration: 45 },
+    { url: last, title: "Last", duration: 20 },
+  ]);
+  expect(requests).toEqual([playlistUrl, first, removed]);
+});
+
+test("tries the format probe once and preserves the provider's availability time", async () => {
+  const flags: string[] = [];
+  execaHandler = async (_bin, args) => {
+    flags.push(args[0] ?? "");
+    if (args[0] === "--check-formats") {
+      throw execaError({ stderr: "Requested format is not available" });
+    }
+    return {
+      stdout: JSON.stringify({
+        url: "https://media.example/audio",
+        available_at: 2_000_000_000,
+      }),
+    };
+  };
+  const media = await ytdlp.getYouTubeMediaSource("abcdefghijk");
+  expect(flags).toEqual(["--check-formats", "--no-check-formats"]);
+  expect(media.availableAt).toBe(2_000_000_000);
+});
+
+test("YouTube authentication uses a private disposable copy and omits it for public fallback and SoundCloud", async () => {
+  const key = "YT_DLP_COOKIES_PATH";
+  const previous = process.env[key];
+  const source = path.join(root, "synthetic-source.txt");
+  writeFileSync(source, "auth-fixture");
+  process.env[key] = source;
+
+  let tempFile: string | undefined;
+  const calls: string[][] = [];
+  execaHandler = async (_file, args) => {
+    calls.push(args);
+    const index = args.indexOf("--cookies");
+    if (index !== -1) {
+      tempFile = args[index + 1]!;
+      expect(tempFile).not.toBe(source);
+      expect(readFileSync(tempFile, "utf8")).toBe("auth-fixture");
+      if (process.platform !== "win32") {
+        expect(statSync(tempFile).mode & 0o777).toBe(0o600);
+        expect(statSync(path.dirname(tempFile)).mode & 0o777).toBe(0o700);
+      }
+    }
+    return { stdout: JSON.stringify({ url: "https://media.example/audio" }) };
+  };
+  try {
+    await ytdlp.getYouTubeMediaSource("abcdefghijk");
+    expect(tempFile).toBeDefined();
+    expect(existsSync(path.dirname(tempFile!))).toBe(false);
+    expect(readFileSync(source, "utf8")).toBe("auth-fixture");
+    await ytdlp.getYouTubeMediaSource("abcdefghijk", { useCookies: false });
+    await ytdlp.getSoundCloudMediaSource("https://soundcloud.com/example/song");
+    expect(calls[1]).not.toContain("--cookies");
+    expect(calls[1]).toContain("--ignore-config");
+    expect(calls[2]).not.toContain("--cookies");
+
+    execaHandler = async (_file, args) => {
+      tempFile = args[args.indexOf("--cookies") + 1];
+      throw execaError({ stderr: `sensitive diagnostic: ${tempFile}` });
+    };
+    await expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
+      /^Authenticated YouTube media extraction failed\.$/,
+    );
+    expect(existsSync(path.dirname(tempFile!))).toBe(false);
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
 });

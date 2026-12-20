@@ -46,6 +46,7 @@ const client = (overrides: Record<string, unknown> = {}) => {
     once: (event: string, cb: (...args: unknown[]) => unknown) => {
       handlers[event] = cb;
     },
+    options: {},
     login: async () => {},
     destroy: async () => {},
     user: { id: "bot-1", setPresence: () => {} },
@@ -226,4 +227,28 @@ test("shutdown: destroys the client", async () => {
   const bot = makeBot(client({ destroy }));
   await bot.shutdown();
   expect(destroy).toHaveBeenCalled();
+});
+
+test("failed autocomplete is acknowledged without exposing its error", async () => {
+  const respond = mock(async () => {});
+  const bot = makeBot();
+  bot.commandsByName = new Collection([
+    [
+      "play",
+      {
+        handleAutocompleteInteraction: async () => {
+          throw new Error("token=private");
+        },
+      },
+    ],
+  ]);
+  await bot.handleInteraction({
+    isCommand: () => false,
+    isButton: () => false,
+    isAutocomplete: () => true,
+    commandName: "play",
+    responded: false,
+    respond,
+  } as never);
+  expect(respond).toHaveBeenCalledWith([]);
 });

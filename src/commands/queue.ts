@@ -1,5 +1,5 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
-import type { ChatInputCommandInteraction } from "discord.js";
+import { type ChatInputCommandInteraction, MessageFlags } from "discord.js";
 import { inject, injectable } from "inversify";
 import type PlayerManager from "../managers/player.js";
 import { TYPES } from "../types.js";
@@ -51,6 +51,6 @@ export default class implements Command {
       pageSize,
     );
 
-    await interaction.reply({ embeds: [embed] });
+    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
   }
 }

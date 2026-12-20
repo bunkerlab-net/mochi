@@ -14,14 +14,15 @@ export default async (
 
   const player = playerManager.get(oldState.guild.id);
 
+  const { voiceConnection } = player;
   if (
-    !player.voiceConnection ||
-    player.voiceConnection.state.status !== VoiceConnectionStatus.Ready
+    !voiceConnection ||
+    voiceConnection.state.status !== VoiceConnectionStatus.Ready
   ) {
     return;
   }
 
-  const { channelId } = player.voiceConnection.joinConfig;
+  const { channelId } = voiceConnection.joinConfig;
   if (
     !channelId ||
     (oldState.channelId !== channelId && newState.channelId !== channelId)
@@ -29,9 +30,18 @@ export default async (
     return;
   }
 
+  const { leaveIfNoListeners } = await getGuildSettings(player.guildId);
+  // The settings lookup can outlive a move, reconnect, or disconnect.
+  if (
+    player.voiceConnection !== voiceConnection ||
+    voiceConnection.state.status !== VoiceConnectionStatus.Ready ||
+    voiceConnection.joinConfig.channelId !== channelId
+  ) {
+    return;
+  }
+
   const voiceChannel = newState.guild.channels.cache.get(channelId) as
     VoiceChannel | undefined;
-  const { leaveIfNoListeners } = await getGuildSettings(player.guildId);
   if (
     !voiceChannel ||
     (getSizeWithoutBots(voiceChannel) === 0 && leaveIfNoListeners)

@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { runMigrations } from "../../src/db/index.js";
 import { loadPlayerState } from "../../src/utils/player-state.js";
+import { YtDlpMediaUnavailableError } from "../../src/utils/yt-dlp.js";
+import type { SongMetadata } from "../../src/services/player.js";
 
 // ---------------------------------------------------------------------------
 // Mock player.ts's heavy dependencies. get-guild-settings is mocked to keep the
@@ -27,10 +29,12 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
 }));
 
 const fakeReadable = () => ({
-  on: (event: string, cb: () => void) => {
+  on: (event: string, cb: (chunk?: Buffer) => void) => {
     // The prebuffer monitor settles on the input stream's "end"; fire it so
     // createReadStream resolves without waiting for the real timeout.
-    if (event === "end") {
+    if (event === "data") {
+      queueMicrotask(() => cb(Buffer.from("opus fixture")));
+    } else if (event === "end") {
       queueMicrotask(cb);
     }
   },
@@ -113,10 +117,11 @@ mock.module("@discordjs/voice", () => ({
   VoiceConnectionDisconnectReason: { WebSocketClose: 0 },
 }));
 
+let joinStatus = "ready";
 const speakingHandlers: Record<string, (userId: string) => void> = {};
 
 const makeVoiceConnection = () => ({
-  state: { status: "ready" },
+  state: { status: joinStatus },
   on: () => {},
   destroy() {},
   subscribe() {},
@@ -131,6 +136,9 @@ const makeVoiceConnection = () => ({
   },
 });
 
+const { default: ListeningSession } =
+  await import("../../src/services/listening-session.js");
+
 const {
   default: Player,
   STATUS,
@@ -139,7 +147,8 @@ const {
 
 // ---------------------------------------------------------------------------
 const fileCache = {
-  getPathFor: async () => null as string | null,
+  getEntryFor: async () => null as { path: string; generation: string } | null,
+  invalidate: async () => true,
   createWriteStream: () => fakeReadable(),
 };
 const autoplay = { getRelatedSongs: async () => [] as unknown[] };
@@ -159,12 +168,19 @@ type AnyPlayer = InstanceType<typeof Player> & Record<string, unknown>;
 
 let active: AnyPlayer | undefined;
 
-const makePlayer = (guildId = "guild-1") => {
+const makePlayer = (
+  guildId = "guild-1",
+  session?: InstanceType<typeof ListeningSession>,
+  findAudioFallback?: (song: SongMetadata) => Promise<SongMetadata | null>,
+) => {
   const player = new Player(
     fileCache as never,
     guildId,
     autoplay as never,
     mediaResolvers as never,
+    session,
+    undefined,
+    findAudioFallback,
   ) as AnyPlayer;
   active = player;
   return player;
@@ -204,6 +220,7 @@ beforeEach(() => {
     isLive: false,
   };
   entersStateImpl = async () => {};
+  joinStatus = "ready";
   lastInlineVolume = undefined;
 });
 
@@ -530,12 +547,15 @@ test("getStream: SoundCloud sources resolve via yt-dlp", async () => {
 
 test("resolveYtDlpInput: uses a cached file when present", async () => {
   const player = makePlayer();
-  const original = fileCache.getPathFor;
-  fileCache.getPathFor = async () => "/cache/file";
+  const original = fileCache.getEntryFor;
+  fileCache.getEntryFor = async () => ({
+    path: "/cache/file",
+    generation: "test",
+  });
   player.add(song());
   player.voiceConnection = makeVoiceConnection() as never;
   await player.play();
-  fileCache.getPathFor = original;
+  fileCache.getEntryFor = original;
   expect(player.status).toBe(STATUS.PLAYING);
 });
 
@@ -919,4 +939,361 @@ test("leave: persists the queue without a channel but keeps it in memory", () =>
   expect(row?.voiceChannelId).toBeNull();
   expect(row?.queue).toHaveLength(1);
   expect(player.getCurrent()?.url).toBe("a");
+});
+
+test("stop prevents delayed media resolution from restarting playback", async () => {
+  const player = makePlayer();
+  player.add(song());
+  const connection = { ...makeVoiceConnection(), subscribe: mock(() => {}) };
+  player.voiceConnection = connection as never;
+  const entered = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<typeof mediaSource>();
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = () => {
+    entered.resolve();
+    return delayed.promise;
+  };
+  try {
+    const pending = player.play();
+    await entered.promise;
+    player.stop();
+    delayed.resolve(mediaSource);
+    await pending;
+
+    expect(connection.subscribe).not.toHaveBeenCalled();
+    expect(player.getCurrent()).toBeNull();
+    expect(player.status).not.toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("a delayed failure cannot advance the replacement queue", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const entered = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<typeof mediaSource>();
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = () => {
+    entered.resolve();
+    return delayed.promise;
+  };
+  try {
+    const pending = player.play();
+    await entered.promise;
+    player.stop();
+    player.add(song({ url: "replacement" }));
+    delayed.reject(new Error("old lookup failed"));
+    await pending;
+
+    expect(player.getCurrent()?.url).toBe("replacement");
+    expect(player.status).not.toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("only the newest seek subscribes after waiting for media", async () => {
+  const player = makePlayer();
+  player.add(song());
+  const connection = { ...makeVoiceConnection(), subscribe: mock(() => {}) };
+  player.voiceConnection = connection as never;
+  const entered = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<typeof mediaSource>();
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = () => {
+    entered.resolve();
+    return delayed.promise;
+  };
+  try {
+    const first = player.seek(10);
+    await entered.promise;
+    mediaResolvers.getYouTubeMediaSource = previous;
+    await player.seek(30);
+    delayed.resolve(mediaSource);
+    await first;
+
+    expect(connection.subscribe).toHaveBeenCalledTimes(1);
+    expect(player.getPosition()).toBe(30);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("a late voice recovery failure does not destroy the replacement connection", async () => {
+  const player = makePlayer();
+  const old = {
+    ...makeVoiceConnection(),
+    state: { status: "disconnected", reason: 0, closeCode: 4014 },
+  };
+  const replacement = { ...makeVoiceConnection(), destroy: mock(() => {}) };
+  player.voiceConnection = old as never;
+  const waiting = Promise.withResolvers<void>();
+  entersStateImpl = () => waiting.promise;
+
+  const onDisconnect = player["onVoiceConnectionDisconnect"] as (
+    connection: unknown,
+  ) => Promise<void>;
+  const recovery = onDisconnect.call(player, old);
+  player.voiceConnection = replacement as never;
+  waiting.reject(new Error("the old voice connection timed out"));
+  await recovery;
+
+  expect(replacement.destroy).not.toHaveBeenCalled();
+  expect(player.voiceConnection as unknown).toBe(replacement);
+});
+
+test("connect retries one stalled handshake and shares the pending join", async () => {
+  const player = makePlayer();
+  joinStatus = "connecting";
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let attempts = 0;
+  entersStateImpl = () => {
+    if (++attempts === 1) {
+      entered.resolve();
+      return waiting.promise;
+    }
+    return Promise.resolve();
+  };
+  const first = player.connect(channel());
+  await entered.promise;
+  const second = player.connect(channel());
+  waiting.reject(new Error("voice handshake timed out"));
+  await Promise.all([first, second]);
+  expect(attempts).toBe(2);
+  expect(player.voiceConnection).not.toBeNull();
+});
+
+test("a cancelled join does not retry or leave a connection behind", async () => {
+  const player = makePlayer();
+  joinStatus = "connecting";
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  entersStateImpl = () => {
+    entered.resolve();
+    return waiting.promise;
+  };
+  const first = player.connect(channel());
+  await entered.promise;
+  player.disconnect();
+  waiting.resolve();
+  await expect(first).rejects.toThrow("cancelled");
+  expect(player.voiceConnection).toBeNull();
+});
+
+test("view updates coalesce and run after a failed edit", async () => {
+  const player = makePlayer();
+  const initial = Promise.withResolvers<void>();
+  let updates = 0;
+  player.setPlayingMessageUpdater(() => {
+    return ++updates === 1 ? initial.promise : Promise.resolve();
+  });
+  player.refreshPlayingMessage();
+  player.refreshPlayingMessage();
+  player.refreshPlayingMessage();
+  expect(updates).toBe(1);
+  initial.reject(new Error("Discord edit failed"));
+  await Bun.sleep(0);
+  expect(updates).toBe(2);
+});
+
+test("records owned Playing events, preserves a paused seek, and closes history on stop", async () => {
+  const save = mock(async () => {});
+  const session = new ListeningSession("guild-1", { save });
+  const player = makePlayer("guild-1", session);
+  const ch = channel();
+  await player.connect(ch);
+  player.add(song());
+  await player.play();
+
+  const currentAudio = player["audioPlayer"] as ReturnType<
+    typeof makeAudioPlayer
+  >;
+  const currentResource = player["audioResource"];
+  await currentAudio.emit("playing", {}, { resource: {} });
+  expect(session.snapshot()?.entries).toHaveLength(0);
+  await currentAudio.emit("playing", {}, { resource: currentResource });
+  expect(session.snapshot()?.entries).toHaveLength(1);
+
+  player.pause();
+  await player.seek(15, { preservePausedState: true });
+  expect(player.getPosition()).toBe(15);
+  expect(player.status).toBe(STATUS.PAUSED);
+
+  player.stop();
+  await session.flush();
+  expect(session.snapshot()?.endReason).toBe("stopped");
+  expect(session.snapshot()?.entries[0]?.status).toBe("stopped");
+  expect(save).toHaveBeenCalled();
+});
+
+test("voice ducking never overwrites persisted user volume or accepts stale speakers", () => {
+  const player = makePlayer();
+  const member = { id: "u1" };
+  player.voiceConnection = makeVoiceConnection() as never;
+  player.currentChannel = {
+    id: "vc-1",
+    members: new Map([["u1", member]]),
+  } as never;
+  player.setVolume(57);
+  player.registerVoiceActivityListener({
+    turnDownVolumeWhenPeopleSpeak: true,
+    turnDownVolumeWhenPeopleSpeakTarget: 15,
+  } as never);
+  const oldStart = speakingHandlers["start"];
+  oldStart?.("u1");
+  expect(player.getVolume()).toBe(15);
+  expect(player.serialize().volume).toBe(57);
+  speakingHandlers["end"]?.("u1");
+  expect(player.getVolume()).toBe(57);
+  player.voiceConnection = makeVoiceConnection() as never;
+  oldStart?.("u1");
+  expect(player.getVolume()).toBe(57);
+});
+
+test("a temporary FFmpeg 403 renews the source URL once before playing", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const open = mock()
+    .mockRejectedValueOnce(new Error("Server returned 403 Forbidden"))
+    .mockResolvedValueOnce(fakeReadable());
+  player["createReadStream"] = open;
+  const oldResolver = mediaResolvers.getYouTubeMediaSource;
+  const resolve = mock(async () => mediaSource);
+  mediaResolvers.getYouTubeMediaSource = resolve;
+  try {
+    await player.play();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(player.status).toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = oldResolver;
+  }
+});
+
+test("prefetch reuses one ready next-track source without changing the queue", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "current" }));
+  const next = song({ url: "next" });
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const oldResolver = mediaResolvers.getYouTubeMediaSource;
+  const resolve = mock(async () => mediaSource);
+  mediaResolvers.getYouTubeMediaSource = resolve;
+  try {
+    const prefetch = player["prefetchNextSongIfDue"] as () => Promise<void>;
+    await prefetch.call(player);
+    await prefetch.call(player);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(player.getCurrent()?.url).toBe("current");
+    await player.forward(1);
+    expect(player.getCurrent()?.url).toBe("next");
+    expect(resolve).toHaveBeenCalledTimes(1);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = oldResolver;
+  }
+});
+
+test("an advertised future start does not attempt to open the stream early", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const open = mock(async () => fakeReadable());
+  player["createReadStream"] = open;
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = async () => ({
+    ...mediaSource,
+    availableAt: Math.floor(Date.now() / 1000) + 90,
+  });
+  try {
+    await expect(player.play()).rejects.toThrow("not available yet");
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("plays a separate public alternative without account cookies", async () => {
+  const alternative = song({ url: "public-song", title: "Public recording" });
+  const lookup = mock(async () => alternative);
+  const player = makePlayer("fallback-guild", undefined, lookup);
+  const requested = song({ url: "original-song", requestedBy: "requester" });
+  player.add(requested);
+  player.voiceConnection = makeVoiceConnection() as never;
+
+  const resolver = mediaResolvers.getYouTubeMediaSource;
+  const replace = mock(async (id: string, opts?: { useCookies?: boolean }) => {
+    if (id === requested.url) {
+      throw new YtDlpMediaUnavailableError(
+        "Sign in to confirm your age",
+        "age-restricted",
+      );
+    }
+    expect(opts).toEqual({ useCookies: false });
+    return mediaSource;
+  });
+  mediaResolvers.getYouTubeMediaSource = replace;
+  try {
+    await player.play();
+    expect(lookup).toHaveBeenCalledWith(requested);
+    expect(replace).toHaveBeenCalledTimes(2);
+    expect(player.getCurrent()).toMatchObject({
+      url: "public-song",
+      requestedBy: "requester",
+      publicFallback: true,
+    });
+    expect(player.status).toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = resolver;
+  }
+});
+
+test("keeps the requested queue entry if the public alternative also fails", async () => {
+  const player = makePlayer("failed-alternative", undefined, async () =>
+    song({ url: "fallback" }),
+  );
+  const original = song({ url: "restricted" });
+  player.add(original);
+  player.voiceConnection = makeVoiceConnection() as never;
+  const resolver = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = async (id?: string) => {
+    if (id === original.url)
+      throw new YtDlpMediaUnavailableError("Age check", "age-restricted");
+    throw new Error("alternative unavailable");
+  };
+  try {
+    await expect(player.play()).rejects.toThrow("Age check");
+    expect(player.getCurrent()).toBe(original);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = resolver;
+  }
+});
+
+test("an existing voice timeout can disconnect without discarding the queue", async () => {
+  const player = makePlayer("recover-existing");
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  entersStateImpl = async () => {
+    throw new Error("voice timeout");
+  };
+  await expect(
+    player.ensureVoiceConnectionReady({ disconnectOnTimeout: true }),
+  ).rejects.toThrow("voice timeout");
+  expect(player.getCurrent()).not.toBeNull();
+  expect(player.voiceConnection).toBeNull();
+});
+
+test("numbered queue identities distinguish consecutive requests for the same track", () => {
+  const player = makePlayer();
+  const item = song();
+  player.add(item);
+  player.add(item);
+  const originalVersion = player.getCurrentQueueEntryId();
+  player.manualForward(1);
+  expect(player.getCurrent()).toBe(item);
+  expect(player.getCurrentQueueEntryId()).not.toBe(originalVersion);
 });

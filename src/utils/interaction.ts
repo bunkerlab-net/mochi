@@ -1,4 +1,4 @@
-import type { BaseInteraction, Guild } from "discord.js";
+import type { BaseInteraction, Guild, GuildTextBasedChannel } from "discord.js";
 
 const GUILD_ONLY_ERROR = "This command can only be used in a server.";
 
@@ -20,4 +20,15 @@ export const getMemberUserId = (interaction: BaseInteraction): string => {
   }
 
   return member.user.id;
+};
+
+export const getGuildTextChannel = (
+  interaction: BaseInteraction,
+): GuildTextBasedChannel => {
+  const { channel } = interaction;
+  if (!channel?.isTextBased() || !("guild" in channel)) {
+    throw new Error("This command needs a server text channel.");
+  }
+
+  return channel;
 };

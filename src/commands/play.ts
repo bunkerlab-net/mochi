@@ -17,6 +17,7 @@ import { ONE_HOUR_IN_SECONDS } from "../utils/constants.js";
 import getYouTubeAndSpotifySuggestionsFor, {
   SpotifySuggestionsUnavailableError,
 } from "../utils/get-youtube-and-spotify-suggestions-for.js";
+import { truncate } from "../utils/string.js";
 import type Command from "./index.js";
 
 @injectable()
@@ -177,25 +178,43 @@ export default class implements Command {
       ReturnType<typeof getYouTubeAndSpotifySuggestionsFor>
     >;
 
+    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      suggestions = await this.cache.wrap(
-        getYouTubeAndSpotifySuggestionsFor,
-        query,
-        this.spotify,
-        10,
-        {
-          expiresIn: ONE_HOUR_IN_SECONDS,
-          key: `autocomplete:${query}`,
-        },
-      );
+      suggestions = await Promise.race([
+        this.cache.wrap(
+          getYouTubeAndSpotifySuggestionsFor,
+          query,
+          this.spotify,
+          10,
+          {
+            expiresIn: ONE_HOUR_IN_SECONDS,
+            key: `autocomplete:${query}`,
+          },
+        ),
+        new Promise<never[]>((resolve) => {
+          timeout = setTimeout(() => resolve([]), 2_000);
+        }),
+      ]);
     } catch (error: unknown) {
       if (error instanceof SpotifySuggestionsUnavailableError) {
         suggestions = error.suggestions;
       } else {
         throw error;
       }
+    } finally {
+      clearTimeout(timeout);
     }
 
-    await interaction.respond(suggestions);
+    // Cached results and provider fallbacks must obey Discord limits too.
+    await interaction.respond(
+      suggestions
+        .filter(
+          ({ name, value }) =>
+            name.length > 0 &&
+            (typeof value !== "string" || value.length <= 100),
+        )
+        .slice(0, 25)
+        .map((choice) => ({ ...choice, name: truncate(choice.name, 100) })),
+    );
   }
 }

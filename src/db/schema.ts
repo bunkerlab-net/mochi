@@ -1,6 +1,9 @@
 import {
   customType,
   integer,
+  index,
+  primaryKey,
+  real,
   sqliteTable,
   text,
   uniqueIndex,
@@ -131,3 +134,66 @@ export const playerState = sqliteTable("PlayerState", {
 export type Setting = typeof setting.$inferSelect;
 export type FileCache = typeof fileCache.$inferSelect;
 export type PlayerState = typeof playerState.$inferSelect;
+
+export const listeningSession = sqliteTable(
+  "ListeningSession",
+  {
+    id: text("id").primaryKey(),
+    guildId: text("guildId").notNull(),
+    voiceChannelId: text("voiceChannelId").notNull(),
+    channelId: text("channelId"),
+    messageId: text("messageId"),
+    startedAt: timestamp("startedAt").notNull(),
+    endedAt: timestamp("endedAt"),
+    endReason: text("endReason"),
+    recoveryPending: integer("recoveryPending", { mode: "boolean" })
+      .notNull()
+      .default(false),
+  },
+  (t) => [
+    index("ListeningSession_guildId_startedAt_idx").on(t.guildId, t.startedAt),
+    index("ListeningSession_endedAt_idx").on(t.endedAt),
+    index("ListeningSession_recoveryPending_idx").on(t.recoveryPending),
+  ],
+);
+
+export const listeningSessionEntry = sqliteTable(
+  "ListeningSessionEntry",
+  {
+    id: text("id").primaryKey(),
+    sessionId: text("sessionId")
+      .notNull()
+      .references(() => listeningSession.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    title: text("title").notNull(),
+    artist: text("artist").notNull(),
+    url: text("url").notNull(),
+    source: text("source").notNull(),
+    length: real("length").notNull(),
+    offset: real("offset").notNull(),
+    requestedBy: text("requestedBy").notNull(),
+    startedAt: timestamp("startedAt").notNull(),
+    endedAt: timestamp("endedAt"),
+    status: text("status").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ListeningSessionEntry_sessionId_position_key").on(
+      t.sessionId,
+      t.position,
+    ),
+  ],
+);
+
+export const listeningSessionMessage = sqliteTable(
+  "ListeningSessionMessage",
+  {
+    sessionId: text("sessionId")
+      .notNull()
+      .references(() => listeningSession.id, { onDelete: "cascade" }),
+    position: integer("position").notNull(),
+    messageId: text("messageId"),
+    afterMessageId: text("afterMessageId"),
+    nonce: text("nonce"),
+  },
+  (t) => [primaryKey({ columns: [t.sessionId, t.position] })],
+);

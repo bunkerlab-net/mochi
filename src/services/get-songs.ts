@@ -17,6 +17,22 @@ import type YoutubeAPI from "./youtube-api.js";
 // path (eg. /videos) is ignored — only the id matters.
 const YOUTUBE_CHANNEL_PATH = /^\/channel\/([^/]+)/;
 
+const YOUTUBE_HOSTS = [
+  "www.youtube.com",
+  "youtu.be",
+  "youtube.com",
+  "music.youtube.com",
+  "www.music.youtube.com",
+];
+
+const SOUNDCLOUD_HOSTS = [
+  "soundcloud.com",
+  "www.soundcloud.com",
+  "m.soundcloud.com",
+  "on.soundcloud.com",
+  "snd.sc",
+];
+
 @injectable()
 export default class {
   private readonly youtubeAPI: YoutubeAPI;
@@ -47,11 +63,18 @@ export default class {
         shouldSplitChapters,
       );
     } catch (err: unknown) {
-      if (err instanceof Error && err.message === "Spotify is not enabled!") {
+      const url = URL.parse(query);
+      if (
+        url &&
+        (url.protocol === "spotify:" ||
+          url.host === "open.spotify.com" ||
+          YOUTUBE_HOSTS.includes(url.host) ||
+          SOUNDCLOUD_HOSTS.includes(url.host))
+      ) {
         throw err;
       }
 
-      // Not a URL, must search YouTube
+      // Free text and unrecognized URLs can fall back to search.
       const songs = await this.youtubeVideoSearch(query, shouldSplitChapters);
 
       if (songs) {
@@ -70,21 +93,9 @@ export default class {
     const newSongs: SongMetadata[] = [];
     let extraMsg = "";
     const url = new URL(query);
-
-    const YOUTUBE_HOSTS = [
-      "www.youtube.com",
-      "youtu.be",
-      "youtube.com",
-      "music.youtube.com",
-      "www.music.youtube.com",
-    ];
-
-    const SOUNDCLOUD_HOSTS = [
-      "soundcloud.com",
-      "www.soundcloud.com",
-      "m.soundcloud.com",
-      "on.soundcloud.com",
-    ];
+    if (!["http:", "https:", "spotify:"].includes(url.protocol)) {
+      throw new Error("Unsupported URL protocol.");
+    }
 
     if (YOUTUBE_HOSTS.includes(url.host)) {
       const [youtubeSongs, msg] = await this.handleYouTubeSource(
@@ -308,7 +319,7 @@ export default class {
     // Count songs that couldn't be found
     const songs: SongMetadata[] = searchResults.reduce(
       (accum: SongMetadata[], result) => {
-        if (result.status === "fulfilled") {
+        if (result.status === "fulfilled" && result.value.length > 0) {
           for (const v of result.value) {
             accum.push({
               ...v,

@@ -115,3 +115,35 @@ test("autocomplete: rethrows unexpected errors", async () => {
     ),
   ).rejects.toThrow("boom");
 });
+
+test("autocomplete: normalizes cached results to Discord limits", async () => {
+  const cmd = makePlay(async () => [
+    { name: "", value: "unused" },
+    { name: "invalid", value: "a".repeat(101) },
+    ...Array.from({ length: 30 }, (_, i) => ({
+      name: "a".repeat(110),
+      value: String(i),
+    })),
+  ]);
+  const { interaction, responses } = fakeInteraction({
+    strings: { query: "song" },
+  });
+  await cmd.handleAutocompleteInteraction(
+    interaction as unknown as AutocompleteInteraction,
+  );
+  const choices = responses[0] as { name: string; value: string }[];
+  expect(choices).toHaveLength(25);
+  expect(choices[0]?.name).toHaveLength(100);
+  expect(choices[0]?.value).toBe("0");
+});
+
+test("autocomplete: acknowledges when cache/provider lookup is too slow", async () => {
+  const cmd = makePlay(() => new Promise(() => {}));
+  const { interaction, responses } = fakeInteraction({
+    strings: { query: "song" },
+  });
+  await cmd.handleAutocompleteInteraction(
+    interaction as unknown as AutocompleteInteraction,
+  );
+  expect(responses).toEqual([[]]);
+});

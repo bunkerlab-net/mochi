@@ -28,7 +28,11 @@ const registerShutdownHandlers = () => {
       const playerManager = container.get<PlayerManager>(TYPES.Managers.Player);
       playerManager.saveAndFreezeAll();
       playerManager.disconnectAll();
-      await bot.shutdown();
+      try {
+        await playerManager.flushListeningSessions();
+      } finally {
+        await bot.shutdown();
+      }
     } catch (error) {
       logger.error("shutdown", error);
     }

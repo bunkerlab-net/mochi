@@ -33,6 +33,9 @@ const CONFIG_MAP = {
   REGISTER_COMMANDS_ON_BOT: process.env["REGISTER_COMMANDS_ON_BOT"] === "true",
   DATA_DIR,
   CACHE_DIR: path.join(DATA_DIR, "cache"),
+  PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS: Number(
+    process.env["PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS"] ?? 5,
+  ),
   CACHE_LIMIT_IN_BYTES: xbytes.parseSize(process.env["CACHE_LIMIT"] ?? "2GB"),
   BOT_STATUS: process.env["BOT_STATUS"] ?? "online",
   BOT_ACTIVITY_TYPE: process.env["BOT_ACTIVITY_TYPE"] ?? "LISTENING",
@@ -68,6 +71,7 @@ export default class Config {
   readonly REGISTER_COMMANDS_ON_BOT!: boolean;
   readonly DATA_DIR!: string;
   readonly CACHE_DIR!: string;
+  readonly PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS!: number;
   readonly CACHE_LIMIT_IN_BYTES!: number;
   readonly BOT_STATUS!: PresenceStatusData;
   readonly BOT_ACTIVITY_TYPE!: Exclude<ActivityType, ActivityType.Custom>;
@@ -96,7 +100,11 @@ export default class Config {
       }
 
       if (typeof value === "number") {
-        if (!Number.isFinite(value)) {
+        if (
+          !Number.isFinite(value) ||
+          (key === "PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS" &&
+            (!Number.isInteger(value) || value <= 0))
+        ) {
           throw new Error(`Invalid numeric value for ${key}`);
         }
 

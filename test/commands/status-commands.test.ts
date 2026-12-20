@@ -55,14 +55,13 @@ test("stop: throws when not connected", async () => {
   await expect(cmd.execute(interaction)).rejects.toThrow("not connected");
 });
 
-test("stop: throws when not playing", async () => {
+test("stop: clears a paused session while still connected", async () => {
+  const stop = mock(() => {});
   const cmd = new Stop(
-    fakeManager({ voiceConnection: {}, status: STATUS.PAUSED, stop: () => {} }),
+    fakeManager({ voiceConnection: {}, status: STATUS.PAUSED, stop }),
   );
-  const { interaction } = fakeInteraction();
-  await expect(cmd.execute(interaction)).rejects.toThrow(
-    "not currently playing",
-  );
+  await cmd.execute(fakeInteraction().interaction);
+  expect(stop).toHaveBeenCalled();
 });
 
 test("loop: enables looping the current song", async () => {

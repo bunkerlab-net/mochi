@@ -22,6 +22,13 @@
       "when": 1781608709298,
       "tag": "0002_lowly_slapstick",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797793504242,
+      "tag": "0003_listening-history",
+      "breakpoints": true
     }
   ]
 }

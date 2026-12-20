@@ -14,12 +14,15 @@ import handleGuildCreate from "./events/guild-create.js";
 import handleVoiceStateUpdate from "./events/voice-state-update.js";
 import container from "./inversify.config.js";
 import type Config from "./services/config.js";
+import type SessionPlayer from "./services/session-player.js";
 import { TYPES } from "./types.js";
+import { SESSION_BUTTON_PREFIX } from "./utils/build-session-message.js";
 import { isUserInVoice } from "./utils/channels.js";
 import errorMsg from "./utils/error-msg.js";
 import logger from "./utils/logger.js";
 import registerCommandsOnGuild from "./utils/register-commands-on-guild.js";
 import restorePlayers from "./utils/restore-players.js";
+import { safeErrorDetail } from "./utils/safe-error-detail.js";
 
 @injectable()
 export default class {
@@ -32,6 +35,8 @@ export default class {
   constructor(
     @inject(TYPES.Client) client: Client,
     @inject(TYPES.Config) config: Config,
+    @inject(TYPES.Services.SessionPlayer)
+    private readonly sessionPlayer?: SessionPlayer,
   ) {
     this.client = client;
     this.config = config;
@@ -41,6 +46,7 @@ export default class {
   }
 
   public async register(): Promise<void> {
+    await this.sessionPlayer?.prepareRecovery();
     // Load in commands
     for (const command of container.getAll<Command>(TYPES.Command)) {
       // Make sure we can serialize to JSON without errors
@@ -81,6 +87,7 @@ export default class {
 
     this.client.on("guildCreate", handleGuildCreate);
     this.client.on("voiceStateUpdate", handleVoiceStateUpdate);
+    this.client.options.presence = this.configuredPresence();
     await this.client.login();
   }
 
@@ -88,7 +95,18 @@ export default class {
     try {
       await this.dispatchInteraction(interaction);
     } catch (error: unknown) {
-      logger.error("bot", error);
+      const detail = safeErrorDetail(error);
+      const action = interaction.isAutocomplete()
+        ? `autocomplete:/${interaction.commandName}`
+        : interaction.isCommand()
+          ? `/${interaction.commandName}`
+          : interaction.isButton()
+            ? "button"
+            : "interaction";
+      logger.error(
+        "bot",
+        `${action} failed in guild ${interaction.guildId ?? "DM"}: ${detail}`,
+      );
 
       // This can fail if the message was deleted, and we don't want to crash the whole bot
       try {
@@ -96,12 +114,14 @@ export default class {
           (interaction.isCommand() || interaction.isButton()) &&
           (interaction.replied || interaction.deferred)
         ) {
-          await interaction.editReply(errorMsg(error as Error));
+          await interaction.editReply(errorMsg(detail));
         } else if (interaction.isCommand() || interaction.isButton()) {
           await interaction.reply({
-            content: errorMsg(error as Error),
+            content: errorMsg(detail),
             flags: MessageFlags.Ephemeral,
           });
+        } else if (interaction.isAutocomplete() && !interaction.responded) {
+          await interaction.respond([]);
         }
       } catch {
         // The interaction may have been deleted before the error reply.
@@ -147,6 +167,13 @@ export default class {
         await command.execute(interaction);
       }
     } else if (interaction.isButton()) {
+      if (
+        interaction.customId.startsWith(SESSION_BUTTON_PREFIX) &&
+        this.sessionPlayer
+      ) {
+        await this.sessionPlayer.handleButton(interaction);
+        return;
+      }
       const command = this.commandsByButtonId.get(interaction.customId);
 
       if (!command) {
@@ -167,6 +194,21 @@ export default class {
         await command.handleAutocompleteInteraction(interaction);
       }
     }
+  }
+
+  private configuredPresence() {
+    return {
+      activities: [
+        {
+          name: this.config.BOT_ACTIVITY,
+          type: this.config.BOT_ACTIVITY_TYPE,
+          ...(this.config.BOT_ACTIVITY_URL === ""
+            ? {}
+            : { url: this.config.BOT_ACTIVITY_URL }),
+        },
+      ],
+      status: this.config.BOT_STATUS,
+    };
   }
 
   private async handleReady(): Promise<void> {
@@ -207,23 +249,18 @@ export default class {
       ]);
     }
 
-    clientUser.setPresence({
-      activities: [
-        {
-          name: this.config.BOT_ACTIVITY,
-          type: this.config.BOT_ACTIVITY_TYPE,
-          ...(this.config.BOT_ACTIVITY_URL === ""
-            ? {}
-            : { url: this.config.BOT_ACTIVITY_URL }),
-        },
-      ],
-      status: this.config.BOT_STATUS,
-    });
+    clientUser.setPresence(this.configuredPresence());
 
     logger.info(
       "bot",
-      `ready! invite the bot with https://discordapp.com/oauth2/authorize?client_id=${this.client.user?.id ?? ""}&scope=bot%20applications.commands&permissions=36700160`,
+      `ready! invite the bot with https://discordapp.com/oauth2/authorize?client_id=${this.client.user?.id ?? ""}&scope=bot%20applications.commands&permissions=36785152`,
     );
+
+    try {
+      await this.sessionPlayer?.recover(this.client);
+    } catch (error: unknown) {
+      logger.warn("bot", "failed to recover listening history", error);
+    }
 
     try {
       await restorePlayers();

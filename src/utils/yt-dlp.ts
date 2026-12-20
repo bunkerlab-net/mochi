@@ -1,6 +1,8 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { execa } from "execa";
+import PQueue from "p-queue";
 import logger from "./logger.js";
 
 const YT_DLP_VERSION_TIMEOUT_MS = 15_000;
@@ -15,6 +17,7 @@ interface YtDlpMediaDownload {
   readonly acodec?: string;
   readonly vcodec?: string;
   readonly http_headers?: Record<string, string | null | undefined>;
+  readonly available_at?: number;
 }
 
 interface YtDlpResponse extends YtDlpMediaDownload {
@@ -27,6 +30,7 @@ export interface YtDlpMediaSource {
   readonly url: string;
   readonly headers: Record<string, string>;
   readonly isLive: boolean;
+  readonly availableAt?: number;
 }
 
 export interface YtDlpMixEntry {
@@ -59,7 +63,7 @@ interface YtDlpSoundCloudEntry {
 }
 
 interface YtDlpSoundCloudResponse extends YtDlpSoundCloudEntry {
-  readonly entries?: readonly YtDlpSoundCloudEntry[];
+  readonly entries?: readonly (YtDlpSoundCloudEntry | null)[];
 }
 
 interface YtDlpFlatEntry {
@@ -310,32 +314,74 @@ export const updateYtDlp = async (): Promise<YtDlpUpdateResult> => {
   };
 };
 
+export class YtDlpMediaUnavailableError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "unavailable" | "age-restricted",
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "YtDlpMediaUnavailableError";
+  }
+}
+
+const classifyUnavailable = (detail: string) => {
+  if (/sign in to confirm your age/i.test(detail)) {
+    return "age-restricted";
+  }
+  return /(?:video unavailable|(?:this video|this track) is not available|(?:private|removed) video|video has been removed|members-only content|DRM protected|\[soundcloud\][\s\S]*HTTP Error (?:404|410)\b)/i.test(
+    detail,
+  )
+    ? "unavailable"
+    : null;
+};
+
 const extractMediaSource = async (
   url: string,
   extraArgs: string[],
+  authenticated = false,
 ): Promise<YtDlpMediaSource> => {
   logger.debug("yt-dlp", `resolving media source for ${url}`);
 
   try {
-    const { stdout } = await execa(
-      getExecutable(),
-      [
-        "--dump-single-json",
-        "--no-playlist",
-        "--skip-download",
-        "--no-warnings",
-        "--no-cache-dir",
-        "-f",
-        "bestaudio/best",
-        "-S",
-        "proto:https",
-        ...extraArgs,
-        url,
-      ],
-      {
-        timeout: YT_DLP_EXTRACT_TIMEOUT_MS,
-      },
-    );
+    const args = [
+      "--dump-single-json",
+      "--no-playlist",
+      "--skip-download",
+      "--no-warnings",
+      "--no-cache-dir",
+      "-f",
+      "bestaudio/best",
+      "-S",
+      "proto:https",
+      ...extraArgs,
+      url,
+    ];
+    const getOutput = async (probe: boolean) =>
+      (
+        await execa(
+          getExecutable(),
+          [probe ? "--check-formats" : "--no-check-formats", ...args],
+          {
+            timeout: YT_DLP_EXTRACT_TIMEOUT_MS,
+          },
+        )
+      ).stdout;
+
+    let stdout: string;
+    try {
+      stdout = await getOutput(true);
+    } catch (error: unknown) {
+      if (
+        !isExecaError(error) ||
+        !/Requested format is not available/i.test(error.stderr ?? "")
+      ) {
+        throw error;
+      }
+      // Probing can hide an expiring URL's real HTTP status. Retry resolution
+      // once without the probe so FFmpeg can make that distinction.
+      stdout = await getOutput(false);
+    }
 
     const response = JSON.parse(stdout) as YtDlpResponse;
     const download = response.requested_downloads?.at(0) ?? response;
@@ -344,8 +390,14 @@ const extractMediaSource = async (
       throw new Error("yt-dlp did not return a playable media URL.");
     }
 
+    const availableAt = download.available_at ?? response.available_at;
     return {
       url: download.url,
+      ...(typeof availableAt === "number" &&
+      Number.isFinite(availableAt) &&
+      availableAt > 0
+        ? { availableAt }
+        : {}),
       headers: normalizeHeaders(download.http_headers ?? response.http_headers),
       isLive: Boolean(response.is_live ?? response.live_status === "is_live"),
     };
@@ -353,7 +405,26 @@ const extractMediaSource = async (
     if (isExecaError(error)) {
       const detail =
         error.stderr?.trim() ?? error.shortMessage ?? "Unknown yt-dlp error";
+      const reason = classifyUnavailable(detail);
+      if (authenticated) {
+        // The process command and error detail can include authentication data.
+        if (reason) {
+          throw new YtDlpMediaUnavailableError(
+            "YouTube media is unavailable.",
+            reason,
+          );
+        }
+        // eslint-disable-next-line preserve-caught-error -- The original error can contain authentication data.
+        throw new Error("Authenticated YouTube media extraction failed.");
+      }
       logger.warn("yt-dlp", `failed to extract ${url}: ${detail}`);
+      if (reason) {
+        throw new YtDlpMediaUnavailableError(
+          `yt-dlp failed to extract media: ${detail}`,
+          reason,
+          { cause: error },
+        );
+      }
       throw new Error(`yt-dlp failed to extract media: ${detail}`, {
         cause: error,
       });
@@ -369,11 +440,68 @@ const extractMediaSource = async (
 
 export const getYouTubeMediaSource = async (
   videoIdOrUrl: string,
-): Promise<YtDlpMediaSource> =>
-  extractMediaSource(toYouTubeWatchUrl(videoIdOrUrl), [
+  { useCookies = true }: { useCookies?: boolean } = {},
+): Promise<YtDlpMediaSource> => {
+  const url = toYouTubeWatchUrl(videoIdOrUrl);
+  const args = [
     "--extractor-args",
     "youtube:player_client=android_vr,default,-ios",
-  ]);
+  ];
+  const parsed = URL.parse(url);
+  const allowedHost =
+    parsed?.protocol === "https:" &&
+    [
+      "www.youtube.com",
+      "youtube.com",
+      "music.youtube.com",
+      "youtu.be",
+    ].includes(parsed.host);
+  if (allowedHost) {
+    args.push(
+      "--js-runtimes",
+      firstNonEmpty(process.env["MOCHI_YT_DLP_JS_RUNTIME"]) ?? "node",
+    );
+  }
+  const input =
+    allowedHost && useCookies
+      ? process.env["YT_DLP_COOKIES_PATH"]?.trim()
+      : undefined;
+  if (!input) {
+    return extractMediaSource(
+      url,
+      useCookies ? args : [...args, "--ignore-config", "--no-cookies"],
+    );
+  }
+
+  let directory: string | undefined;
+  try {
+    directory = await fs.mkdtemp(path.join(tmpdir(), "mochi-youtube-"));
+    const cookieFile = path.join(directory, "cookies.txt");
+    await fs.copyFile(input, cookieFile, fsConstants.COPYFILE_EXCL);
+    await fs.chmod(cookieFile, 0o600);
+    return await extractMediaSource(
+      url,
+      [...args, "--cookies", cookieFile],
+      true,
+    );
+  } catch (error) {
+    if (error instanceof YtDlpMediaUnavailableError) throw error;
+    // eslint-disable-next-line preserve-caught-error -- The original error can contain authentication data.
+    throw new Error("Authenticated YouTube media extraction failed.");
+  } finally {
+    if (directory) {
+      try {
+        await fs.rm(directory, { recursive: true, force: true });
+      } catch {
+        // The directory is private; do not expose credential paths in logs.
+        logger.warn(
+          "yt-dlp",
+          "Could not remove a temporary YouTube authentication file.",
+        );
+      }
+    }
+  }
+};
 
 export const getSoundCloudMediaSource = async (
   url: string,
@@ -459,14 +587,67 @@ const toSoundCloudTrack = (
   };
 };
 
+const hydrateSoundCloudEntry = async (
+  entry: YtDlpSoundCloudEntry | null,
+  deadline: number,
+): Promise<YtDlpSoundCloudTrack | null> => {
+  if (!entry) return null;
+  const track = toSoundCloudTrack(entry);
+  if (!track || (entry.title && track.duration > 0)) return track;
+  const url = URL.parse(track.url);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    ![
+      "soundcloud.com",
+      "www.soundcloud.com",
+      "m.soundcloud.com",
+      "on.soundcloud.com",
+      "snd.sc",
+    ].includes(url.host)
+  ) {
+    return track;
+  }
+  const timeout = Math.min(10_000, deadline - Date.now());
+  if (timeout <= 0) return track;
+  try {
+    const { stdout } = await execa(
+      getExecutable(),
+      [
+        "--dump-single-json",
+        "--no-playlist",
+        "--skip-download",
+        "--no-warnings",
+        "--no-cache-dir",
+        url.href,
+      ],
+      { timeout },
+    );
+    const details = JSON.parse(stdout) as YtDlpSoundCloudResponse;
+    if (!details.title || details.entries) return track;
+    // The extracted `url` can be a signed audio URL. Save the stable page URL.
+    return toSoundCloudTrack({
+      ...entry,
+      ...details,
+      webpage_url: details.webpage_url ?? track.url,
+    });
+  } catch (error) {
+    const detail = isExecaError(error)
+      ? (error.stderr ?? error.shortMessage ?? "")
+      : "";
+    return classifyUnavailable(detail) ? null : track;
+  }
+};
+
 /**
  * Resolve a SoundCloud URL into queueable track metadata via yt-dlp.
  *
- * A single `--dump-single-json` call transparently handles every SoundCloud link
+ * An initial `--dump-single-json` call handles each SoundCloud link
  * type: a track URL yields one object, while a set or user profile yields a
  * `playlist` object with `entries`. A flat-playlist dump lists set/profile entries
  * (url, title, uploader, duration) without resolving each stream — fast enough to
- * build queue metadata, with playback resolved lazily by getSoundCloudMediaSource.
+ * build queue metadata. Incomplete rows get bounded detail lookups; playable
+ * URLs are still resolved lazily by getSoundCloudMediaSource.
  * Degrades to an empty result on any failure so callers report "no songs found"
  * rather than falling back to an unrelated YouTube search of the raw URL.
  */
@@ -496,9 +677,17 @@ export const getSoundCloudSongs = async (
     const response = JSON.parse(stdout) as YtDlpSoundCloudResponse;
 
     if (response.entries) {
-      const tracks = response.entries
-        .map(toSoundCloudTrack)
-        .filter((track): track is YtDlpSoundCloudTrack => track !== null);
+      const queue = new PQueue({ concurrency: 3 });
+      const deadline = Date.now() + 15_000;
+      const tracks = (
+        await Promise.all(
+          response.entries
+            .slice(0, limit)
+            .map((entry) =>
+              queue.add(() => hydrateSoundCloudEntry(entry, deadline)),
+            ),
+        )
+      ).filter((track): track is YtDlpSoundCloudTrack => track !== null);
 
       const playlistUrl = response.webpage_url ?? url;
       return {

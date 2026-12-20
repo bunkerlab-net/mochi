@@ -1,9 +1,9 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
-import type { ChatInputCommandInteraction } from "discord.js";
+import { type ChatInputCommandInteraction, MessageFlags } from "discord.js";
 import { inject, injectable } from "inversify";
 import type PlayerManager from "../managers/player.js";
 import { TYPES } from "../types.js";
-import { buildPlayingMessageEmbed } from "../utils/build-embed.js";
+import { NoNextTrackError } from "../utils/errors.js";
 import { getGuildId } from "../utils/interaction.js";
 import type Command from "./index.js";
 
@@ -38,17 +38,19 @@ export default class implements Command {
 
     const player = this.playerManager.get(getGuildId(interaction));
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
-      // Defer up front: forwarding resolves the next track's media URL, which
-      // can take longer than Discord's 3s interaction ack window.
-      await Promise.all([player.forward(numToSkip), interaction.deferReply()]);
+      await player.forward(numToSkip);
     } catch (error: unknown) {
-      throw new Error("no song to skip to", { cause: error });
+      if (error instanceof NoNextTrackError) {
+        throw new Error("no song to skip to", { cause: error });
+      }
+
+      throw error;
     }
 
-    await interaction.editReply({
-      content: "keep 'er movin'",
-      embeds: player.getCurrent() ? [buildPlayingMessageEmbed(player)] : [],
-    });
+    await interaction.editReply(
+      player.getCurrent() ? "Skipped." : "Queue complete.",
+    );
   }
 }

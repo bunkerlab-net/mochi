@@ -2,12 +2,17 @@ import getYouTubeID from "get-youtube-id";
 import got, { type Got } from "got";
 import { inject, injectable } from "inversify";
 import { parse, toSeconds } from "iso8601-duration";
+import PQueue from "p-queue";
 import { TYPES } from "../types.js";
 import {
   ONE_HOUR_IN_SECONDS,
   ONE_MINUTE_IN_SECONDS,
 } from "../utils/constants.js";
 import { parseTime } from "../utils/time.js";
+import {
+  buildAudioFallbackQuery,
+  rankAudioFallbackCandidates,
+} from "../utils/youtube-audio-fallback.js";
 import type Config from "./config.js";
 import type KeyValueCacheProvider from "./key-value-cache.js";
 import {
@@ -21,6 +26,13 @@ interface VideoDetailsResponse {
   contentDetails: {
     videoId: string;
     duration: string;
+    contentRating?: { ytRating?: string };
+    regionRestriction?: { allowed?: string[]; blocked?: string[] };
+  };
+  status?: {
+    privacyStatus?: string;
+    uploadStatus?: string;
+    embeddable?: boolean;
   };
   snippet: {
     title: string;
@@ -80,6 +92,7 @@ export default class {
   private readonly youtubeKey: string;
   private readonly cache: KeyValueCacheProvider;
   private readonly got: Got;
+  private readonly videoDetailsQueue = new PQueue({ concurrency: 3 });
 
   constructor(
     @inject(TYPES.Config) config: Config,
@@ -101,24 +114,7 @@ export default class {
     query: string,
     shouldSplitChapters: boolean,
   ): Promise<SongMetadata[]> {
-    const params = {
-      searchParams: {
-        part: "snippet",
-        q: query,
-        type: "video",
-        maxResults: "10",
-      },
-    };
-
-    const { items } = await this.cache.wrap(
-      async () => this.got("search", params).json() as Promise<SearchResponse>,
-      params,
-      {
-        expiresIn: ONE_HOUR_IN_SECONDS,
-      },
-    );
-
-    const ids = items.map((item) => item.id.videoId).filter(Boolean);
+    const ids = await this.searchVideoIDs(query);
 
     if (ids.length === 0) {
       return [];
@@ -132,6 +128,60 @@ export default class {
     return firstVideo
       ? this.getMetadataFromVideo({ video: firstVideo, shouldSplitChapters })
       : [];
+  }
+
+  async findAudioFallback(song: SongMetadata): Promise<SongMetadata | null> {
+    if (song.source !== MediaSource.Youtube || song.isLive) return null;
+    const query = buildAudioFallbackQuery(song);
+    if (!query) return null;
+    const originalId = getYouTubeID(song.url) ?? song.url;
+    const ids = (await this.searchVideoIDs(query, true)).filter(
+      (id) => id !== originalId,
+    );
+    if (!ids.length) return null;
+    const videos = await this.getVideosByID(ids, true);
+    const candidates = ids.flatMap((id) => {
+      const video = videos.find((item) => item.id === id);
+      if (
+        !video ||
+        video.status?.privacyStatus !== "public" ||
+        video.status.uploadStatus !== "processed" ||
+        video.status.embeddable !== true ||
+        video.snippet.liveBroadcastContent !== "none" ||
+        video.contentDetails.contentRating?.ytRating === "ytAgeRestricted" ||
+        video.contentDetails.regionRestriction
+      )
+        return [];
+      return this.getMetadataFromVideo({ video, shouldSplitChapters: false });
+    });
+    return rankAudioFallbackCandidates(song, candidates).at(0) ?? null;
+  }
+
+  private async searchVideoIDs(
+    query: string,
+    publicAudio = false,
+  ): Promise<string[]> {
+    const params = {
+      searchParams: {
+        part: "snippet",
+        q: query,
+        type: "video",
+        maxResults: "10",
+        ...(publicAudio
+          ? {
+              videoCategoryId: "10",
+              videoEmbeddable: "true",
+              safeSearch: "strict",
+            }
+          : {}),
+      },
+    };
+    const { items } = await this.cache.wrap(
+      () => this.got("search", params).json<SearchResponse>(),
+      params,
+      { expiresIn: ONE_HOUR_IN_SECONDS },
+    );
+    return items.map((item) => item.id.videoId).filter(Boolean);
   }
 
   async getVideo(
@@ -414,7 +464,7 @@ export default class {
     description: string,
     videoDurationSeconds: number,
   ) {
-    const map = new Map<string, { offset: number; length: number }>();
+    const chapters: Array<[string, { offset: number; length: number }]> = [];
     let foundFirstTimestamp = false;
 
     const foundTimestamps: Array<{ name: string; offset: number }> = [];
@@ -427,7 +477,7 @@ export default class {
       }
 
       if (!foundFirstTimestamp) {
-        if (/0{1,2}:00/.test(timestamp)) {
+        if (parseTime(timestamp) === 0) {
           foundFirstTimestamp = true;
         } else {
           continue;
@@ -440,39 +490,46 @@ export default class {
       foundTimestamps.push({ name: chapterName, offset: seconds });
     }
 
-    for (const [i, { name, offset }] of foundTimestamps.entries()) {
-      const nextOffset = foundTimestamps[i + 1]?.offset;
-      map.set(name, {
-        offset,
-        length:
-          i === foundTimestamps.length - 1 || nextOffset === undefined
-            ? videoDurationSeconds - offset
-            : nextOffset - offset,
-      });
-    }
-
-    if (!map.size) {
+    if (
+      foundTimestamps.length === 0 ||
+      foundTimestamps.some(({ name, offset }, index) => {
+        const previous = foundTimestamps[index - 1];
+        return (
+          !name ||
+          !Number.isFinite(offset) ||
+          offset >= videoDurationSeconds ||
+          (previous !== undefined && offset <= previous.offset)
+        );
+      })
+    ) {
       return null;
     }
 
-    return map;
+    for (const [i, { name, offset }] of foundTimestamps.entries()) {
+      const nextOffset = foundTimestamps[i + 1]?.offset ?? videoDurationSeconds;
+      chapters.push([name, { offset, length: nextOffset - offset }]);
+    }
+    return chapters;
   }
 
   private async getVideosByID(
     videoIDs: string[],
+    includeStatus = false,
   ): Promise<VideoDetailsResponse[]> {
     const p = {
       searchParams: {
-        part: "id, snippet, contentDetails",
+        part: includeStatus
+          ? "id, snippet, contentDetails, status"
+          : "id, snippet, contentDetails",
         id: videoIDs.join(","),
       },
     };
 
     const { items: videos } = await this.cache.wrap(
-      async () =>
-        this.got("videos", p).json() as Promise<{
-          items: VideoDetailsResponse[];
-        }>,
+      () =>
+        this.videoDetailsQueue.add(() =>
+          this.got("videos", p).json<{ items: VideoDetailsResponse[] }>(),
+        ),
       p,
       {
         expiresIn: ONE_HOUR_IN_SECONDS,

@@ -8,6 +8,7 @@ const playing = (overrides: Record<string, unknown> = {}) => ({
   getCurrent: () => ({ isLive: false, length: 200 }),
   getPosition: () => 0,
   seek: mock(async () => {}),
+  replay: mock(async () => {}),
   forwardSeek: mock(async () => {}),
   ...overrides,
 });
@@ -19,7 +20,7 @@ test("replay: seeks to the start of the current song", async () => {
 
   await cmd.execute(interaction);
 
-  expect(player.seek).toHaveBeenCalledWith(0);
+  expect(player.replay).toHaveBeenCalledTimes(1);
   expect(replies[0]).toContain("replayed");
 });
 
@@ -120,3 +121,30 @@ test("fseek: throws when nothing is playing", async () => {
 
   await expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
 });
+
+test.each(["garbage", "0", "-30"])(
+  "fseek: refuses invalid forward duration %s without touching playback",
+  async (time) => {
+    const player = playing();
+    const cmd = new ForwardSeek(fakeManager(player));
+    const { interaction } = fakeInteraction({ strings: { time } });
+
+    await expect(cmd.execute(interaction)).rejects.toThrow(
+      "invalid seek value",
+    );
+    expect(player.forwardSeek).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["garbage", "--1", "1::30", "-10"])(
+  "seek: rejects invalid absolute position %s",
+  async (time) => {
+    const player = playing();
+    const cmd = new Seek(fakeManager(player));
+    const { interaction } = fakeInteraction({ strings: { time } });
+    await expect(cmd.execute(interaction)).rejects.toThrow(
+      "invalid seek value",
+    );
+    expect(player.seek).not.toHaveBeenCalled();
+  },
+);

@@ -93,3 +93,16 @@ test("stays connected when humans remain in the channel", async () => {
   );
   expect(player.voiceConnection).not.toBeNull();
 });
+
+test("ignores an empty-channel event if the connection changed during settings lookup", async () => {
+  const player = playerFor("vs-replaced");
+  player.voiceConnection = connection("vc-1");
+  const replacement = connection("vc-2");
+  const handling = handleVoiceStateUpdate(
+    state("vs-replaced", "vc-1"),
+    state("vs-replaced", null, new Collection([["vc-1", voiceChannel([])]])),
+  );
+  player.voiceConnection = replacement;
+  await handling;
+  expect(player.voiceConnection).toBe(replacement);
+});

@@ -292,3 +292,29 @@ test("notes truncation when a channel reports left-out tracks", async () => {
   expect(songs).toHaveLength(2);
   expect(msg).toBe("only the first 2 tracks were added");
 });
+
+test("routes snd.sc short links to SoundCloud", async () => {
+  const link = "https://snd.sc/short";
+  const resolve = mock(async () => ({ tracks: [], playlist: null }));
+  await new GetSongs({} as YoutubeAPI, undefined, resolve).getSongs(
+    link,
+    50,
+    false,
+  );
+  expect(resolve).toHaveBeenCalledWith(link, 50);
+});
+
+test("does not turn a failed known YouTube URL into an unrelated search", async () => {
+  const search = mock(async () => [ytSong("unrelated")]);
+  const getVideo = async () => {
+    throw new Error("Provider temporarily unavailable");
+  };
+  await expect(
+    makeGetSongs({ search, getVideo }).getSongs(
+      "https://youtu.be/abcdefghijk",
+      50,
+      false,
+    ),
+  ).rejects.toThrow("Provider temporarily unavailable");
+  expect(search).not.toHaveBeenCalled();
+});

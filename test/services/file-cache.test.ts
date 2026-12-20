@@ -47,7 +47,8 @@ const writeThroughStream = async (
   const stream = provider.createWriteStream(hash);
   await new Promise<void>((resolve, reject) => {
     stream.on("error", reject);
-    stream.end(contents, () => resolve());
+    stream.once("close", resolve);
+    stream.end(contents);
   });
 };
 
@@ -201,4 +202,45 @@ test("cleanup is a no-op when the cache is within the limit", async () => {
     .where(eq(fileCache.hash, "keep"))
     .get();
   expect(row).toBeTruthy();
+});
+
+test("destroying a partial writer never publishes a cache entry", async () => {
+  const provider = makeProvider(1_000_000);
+  const stream = provider.createWriteStream("partial");
+  await new Promise<void>((resolve, reject) => {
+    stream.write("unfinished", (error) => (error ? reject(error) : resolve()));
+  });
+  const closed = new Promise<void>((resolve) => stream.once("close", resolve));
+  stream.destroy();
+  await closed;
+  await provider.cleanup();
+
+  expect(await provider.getPathFor("partial")).toBeNull();
+  expect(await fs.readdir(path.join(cacheDir, "tmp"))).toHaveLength(0);
+});
+
+test("an old generation cannot evict its replacement", async () => {
+  const provider = makeProvider(1_000_000);
+  await writeThroughStream(provider, "replaced", "initial");
+  const previous = await provider.getEntryFor("replaced");
+  if (!previous) throw new Error("Missing initial cache entry");
+
+  await writeThroughStream(provider, "replaced", "replacement");
+  await provider.cleanup();
+  expect(await provider.invalidate("replaced", previous.generation)).toBe(
+    false,
+  );
+  expect(await fs.readFile(previous.path, "utf8")).toBe("replacement");
+
+  const current = await provider.getEntryFor("replaced");
+  if (!current) throw new Error("Missing replacement cache entry");
+  expect(await provider.invalidate("replaced", current.generation)).toBe(true);
+  expect(await provider.getPathFor("replaced")).toBeNull();
+});
+
+test("startup cleanup removes abandoned scratch files", async () => {
+  const provider = makeProvider(1_000_000);
+  await fs.writeFile(path.join(cacheDir, "tmp", "abandoned"), "partial");
+  await provider.cleanup();
+  expect(await fs.readdir(path.join(cacheDir, "tmp"))).toHaveLength(0);
 });
