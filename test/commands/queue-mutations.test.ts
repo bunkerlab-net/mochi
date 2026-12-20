@@ -33,7 +33,7 @@ test("shuffle: throws when the queue is empty", async () => {
   );
   const { interaction } = fakeInteraction();
 
-  expect(cmd.execute(interaction)).rejects.toThrow("not enough songs");
+  await expect(cmd.execute(interaction)).rejects.toThrow("not enough songs");
 });
 
 test("move: moves a song and reports the new position", async () => {
@@ -64,14 +64,14 @@ test("move: rejects a from-position below 1", async () => {
   const cmd = new Move(fakeManager({ move: () => ({ title: "x" }) }));
   const { interaction } = fakeInteraction({ integers: { from: 0, to: 1 } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("at least 1");
+  await expect(cmd.execute(interaction)).rejects.toThrow("at least 1");
 });
 
 test("move: rejects a to-position below 1", async () => {
   const cmd = new Move(fakeManager({ move: () => ({ title: "x" }) }));
   const { interaction } = fakeInteraction({ integers: { from: 1, to: 0 } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("at least 1");
+  await expect(cmd.execute(interaction)).rejects.toThrow("at least 1");
 });
 
 test("remove: removes songs and confirms", async () => {
@@ -91,7 +91,7 @@ test("remove: rejects a position below 1", async () => {
   const cmd = new Remove(fakeManager({ removeFromQueue: () => {} }));
   const { interaction } = fakeInteraction({ integers: { position: 0 } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow(
+  await expect(cmd.execute(interaction)).rejects.toThrow(
     "position must be at least 1",
   );
 });
@@ -100,5 +100,7 @@ test("remove: rejects a range below 1", async () => {
   const cmd = new Remove(fakeManager({ removeFromQueue: () => {} }));
   const { interaction } = fakeInteraction({ integers: { range: 0 } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("range must be at least 1");
+  await expect(cmd.execute(interaction)).rejects.toThrow(
+    "range must be at least 1",
+  );
 });

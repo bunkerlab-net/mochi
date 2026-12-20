@@ -47,7 +47,7 @@ test("handler throws when the client is not ready", async () => {
     id: "gc-2",
     fetchOwner: async () => ({ send: async () => {} }),
   };
-  expect(handleGuildCreate(guild as never)).rejects.toThrow(
+  await expect(handleGuildCreate(guild as never)).rejects.toThrow(
     "Client is not ready",
   );
 });

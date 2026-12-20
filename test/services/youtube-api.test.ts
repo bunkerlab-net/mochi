@@ -97,14 +97,14 @@ test("getVideo: resolves a full youtube url", async () => {
 });
 
 test("getVideo: throws when the url has no resolvable id", async () => {
-  expect(makeApi().getVideo("x", false)).rejects.toThrow(
+  await expect(makeApi().getVideo("x", false)).rejects.toThrow(
     "Video could not be found",
   );
 });
 
 test("getVideo: throws when the video detail is missing", async () => {
   responses = { videos: { items: [] } };
-  expect(makeApi().getVideo("abcdefghijk", false)).rejects.toThrow(
+  await expect(makeApi().getVideo("abcdefghijk", false)).rejects.toThrow(
     "Video could not be found",
   );
 });
@@ -183,7 +183,7 @@ test("getPlaylist: returns metadata for every resolvable item", async () => {
 
 test("getPlaylist: throws when the playlist is not found", async () => {
   responses = { playlists: { items: [] } };
-  expect(makeApi().getPlaylist("PL1", false)).rejects.toThrow(
+  await expect(makeApi().getPlaylist("PL1", false)).rejects.toThrow(
     "Playlist could not be found",
   );
 });
@@ -252,7 +252,7 @@ test("getChannel: queues the channel's uploads, capped at the limit", async () =
 
 test("getChannel: throws when the channel has no uploads playlist", async () => {
   responses = { channels: { items: [] } };
-  expect(makeApi().getChannel("UC1", false, 50)).rejects.toThrow(
+  await expect(makeApi().getChannel("UC1", false, 50)).rejects.toThrow(
     "Channel could not be found",
   );
 });

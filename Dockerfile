@@ -1,4 +1,4 @@
-FROM docker.io/oven/bun:1-alpine AS base
+FROM docker.io/oven/bun:1.5.0-alpine AS base
 
 ARG YT_DLP_VERSION=
 ENV MOCHI_BUNDLED_YT_DLP_PATH=/opt/yt-dlp/bin/yt-dlp

@@ -20,7 +20,7 @@ test("disconnect: throws when not connected", async () => {
   );
   const { interaction } = fakeInteraction();
 
-  expect(cmd.execute(interaction)).rejects.toThrow("not connected");
+  await expect(cmd.execute(interaction)).rejects.toThrow("not connected");
 });
 
 test("volume: sets the volume level", async () => {
@@ -50,5 +50,5 @@ test("volume: throws when nothing is playing", async () => {
   );
   const { interaction } = fakeInteraction({ integers: { level: 50 } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
 });

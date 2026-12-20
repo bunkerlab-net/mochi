@@ -1,6 +1,7 @@
-import { expect, mock, test } from "bun:test";
+import { beforeAll, expect, mock, test } from "bun:test";
 import * as voice from "@discordjs/voice";
 import { type Client, Collection } from "discord.js";
+import { runMigrations } from "../src/db/index.js";
 
 // Only @discordjs/rest needs mocking: handleReady builds a REST client and calls
 // .put(), which would otherwise hit the Discord API. The real DI container is
@@ -15,11 +16,10 @@ mock.module("@discordjs/rest", () => ({
   },
 }));
 
-// handleReady calls restorePlayers (DB + voice). Stub it so the ready-path tests
-// do not depend on persisted state.
-mock.module("../src/utils/restore-players.js", () => ({
-  default: async () => {},
-}));
+// The ready-path tests use the real restore function with the test SQLite DB.
+beforeAll(() => {
+  runMigrations();
+});
 
 // handleReady calls generateDependencyReport, which runs `ffmpeg -h` via a
 // blocking spawnSync. Stub it so the test never runs a real ffmpeg binary.

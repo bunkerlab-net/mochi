@@ -365,7 +365,7 @@ test("connect: throws and cleans up when the connection never readies", async ()
   entersStateImpl = async () => {
     throw new Error("timeout");
   };
-  expect(player.connect(channel())).rejects.toThrow("Failed to connect");
+  await expect(player.connect(channel())).rejects.toThrow("Failed to connect");
 });
 
 test("disconnect: tears down an active connection", async () => {
@@ -401,7 +401,7 @@ test("play: starts a fresh stream and goes to PLAYING", async () => {
 test("play: throws when the queue is empty", async () => {
   const player = makePlayer();
   player.voiceConnection = makeVoiceConnection() as never;
-  expect(player.play()).rejects.toThrow("Queue empty");
+  await expect(player.play()).rejects.toThrow("Queue empty");
 });
 
 test("play: unpauses an already-loaded song", async () => {
@@ -419,7 +419,7 @@ test("seek: throws when seeking beyond the song length", async () => {
   const player = makePlayer();
   player.add(song({ length: 100 }));
   player.voiceConnection = makeVoiceConnection() as never;
-  expect(player.seek(500)).rejects.toThrow("outside the range");
+  await expect(player.seek(500)).rejects.toThrow("outside the range");
 });
 
 test("seek: repositions and resumes playback", async () => {
@@ -490,7 +490,7 @@ test("setVolume: defers the rebuild until resume when paused", async () => {
 test("seek: throws when nothing is playing", async () => {
   const player = makePlayer();
   player.voiceConnection = makeVoiceConnection() as never;
-  expect(player.seek(0)).rejects.toThrow("No song currently playing");
+  await expect(player.seek(0)).rejects.toThrow("No song currently playing");
 });
 
 test("forwardSeek: delegates to seek by relative offset", async () => {
@@ -504,7 +504,7 @@ test("forwardSeek: delegates to seek by relative offset", async () => {
 test("play: ensureVoiceConnectionReady throws with no connection", async () => {
   const player = makePlayer();
   player.add(song());
-  expect(player.play()).rejects.toThrow("Not connected");
+  await expect(player.play()).rejects.toThrow("Not connected");
 });
 
 test("getStream: HLS sources skip youtube resolution", async () => {
@@ -651,7 +651,7 @@ test("forward: finishes the queue when nothing follows and autoplay is off", asy
 test("back: throws when at the start of the queue", async () => {
   const player = makePlayer();
   player.add(song({ url: "a" }));
-  expect(player.back()).rejects.toThrow("No songs in queue to go back");
+  await expect(player.back()).rejects.toThrow("No songs in queue to go back");
 });
 
 test("back: moves to the previous song", async () => {

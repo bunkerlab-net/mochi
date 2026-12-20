@@ -109,7 +109,7 @@ test("autocomplete: rethrows unexpected errors", async () => {
   });
   const { interaction } = fakeInteraction({ strings: { query: "song" } });
 
-  expect(
+  await expect(
     cmd.handleAutocompleteInteraction(
       interaction as unknown as AutocompleteInteraction,
     ),

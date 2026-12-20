@@ -79,7 +79,9 @@ test("create: rejects a duplicate name", async () => {
     strings: { name: "dup", query: "x" },
   });
 
-  expect(makeCmd().execute(interaction)).rejects.toThrow("already exists");
+  await expect(makeCmd().execute(interaction)).rejects.toThrow(
+    "already exists",
+  );
 });
 
 test("use: queues the favorite's query with options", async () => {
@@ -105,7 +107,7 @@ test("use: throws when the favorite is missing", async () => {
     strings: { name: "nope" },
   });
 
-  expect(makeCmd().execute(interaction)).rejects.toThrow("no favorite");
+  await expect(makeCmd().execute(interaction)).rejects.toThrow("no favorite");
 });
 
 test("list: reports when there are no favorites", async () => {
@@ -171,7 +173,7 @@ test("remove: blocks removing another user's favorite", async () => {
     ownerId: "owner-1",
   });
 
-  expect(makeCmd().execute(interaction)).rejects.toThrow(
+  await expect(makeCmd().execute(interaction)).rejects.toThrow(
     "only remove your own",
   );
 });
@@ -182,13 +184,15 @@ test("remove: throws when the favorite is missing", async () => {
     strings: { name: "ghost" },
   });
 
-  expect(makeCmd().execute(interaction)).rejects.toThrow("no favorite");
+  await expect(makeCmd().execute(interaction)).rejects.toThrow("no favorite");
 });
 
 test("execute: throws on an unknown subcommand", async () => {
   const { interaction } = fakeInteraction({ subcommand: "bogus" });
 
-  expect(makeCmd().execute(interaction)).rejects.toThrow("unknown subcommand");
+  await expect(makeCmd().execute(interaction)).rejects.toThrow(
+    "unknown subcommand",
+  );
 });
 
 test("autocomplete: returns all favorites for an empty query", async () => {

@@ -64,7 +64,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.2",
     "@release-it/keep-a-changelog": "^8.0.1",
-    "@types/bun": "^1.4.4",
+    "@types/bun": "^1.5.0",
     "@types/fluent-ffmpeg": "^2.1.28",
     "@types/node": "^24.19.2",
     "@types/spotify-web-api-node": "^5.0.11",
@@ -75,7 +75,7 @@
     "type-fest": "^5.10.0",
     "typescript": "^7.0.2"
   },
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "engines": {
     "node": "^24.x"
   },

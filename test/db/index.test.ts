@@ -66,3 +66,14 @@ test("a Setting row round-trips with schema defaults applied", () => {
 
   db.delete(setting).where(eq(setting.guildId, "guild-db-test")).run();
 });
+
+test("runMigrations rejects the pre-Prisma schema without adopting it", () => {
+  sqlite.run("SAVEPOINT legacy_schema_test");
+  try {
+    sqlite.run('ALTER TABLE "FileCache" RENAME TO "FileCaches"');
+    expect(() => runMigrations()).toThrow('Found a legacy "FileCaches" table');
+  } finally {
+    sqlite.run("ROLLBACK TO legacy_schema_test");
+    sqlite.run("RELEASE legacy_schema_test");
+  }
+});

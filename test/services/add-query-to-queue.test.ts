@@ -126,7 +126,7 @@ test("adds a single song, connects, and replies", async () => {
 test("throws when no songs are found", async () => {
   const cmd = make({ getSongs: async () => [[], ""], player: fakePlayer() });
   const { interaction: i } = interaction();
-  expect(cmd.addToQueue({ ...baseArgs, interaction: i })).rejects.toThrow(
+  await expect(cmd.addToQueue({ ...baseArgs, interaction: i })).rejects.toThrow(
     "no songs found",
   );
 });
