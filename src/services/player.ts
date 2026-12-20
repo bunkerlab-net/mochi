@@ -143,6 +143,7 @@ export default class {
   private readonly channelToSpeakingUsers: Map<string, Set<string>> = new Map();
   private hasRegisteredVoiceActivityListener = false;
   private persistenceFrozen = false;
+  private playbackGeneration = 0;
 
   constructor(
     fileCache: FileCacheProvider,
@@ -208,6 +209,9 @@ export default class {
     stateTransitions: VoiceConnectionStatus[],
   ): void {
     voiceConnection.on("stateChange", (oldState, newState) => {
+      if (this.voiceConnection !== voiceConnection) {
+        return;
+      }
       stateTransitions.push(newState.status);
       if (stateTransitions.length > 10) {
         stateTransitions.shift();
@@ -226,10 +230,9 @@ export default class {
       }
     });
 
-    voiceConnection.on(
-      VoiceConnectionStatus.Disconnected,
-      this.onVoiceConnectionDisconnect.bind(this),
-    );
+    voiceConnection.on(VoiceConnectionStatus.Disconnected, () => {
+      void this.onVoiceConnectionDisconnect(voiceConnection);
+    });
   }
 
   // Map a position within the logical track to ffmpeg seek/to bounds, honoring a
@@ -245,6 +248,7 @@ export default class {
   }
 
   disconnect(): void {
+    this.playbackGeneration++;
     if (this.voiceConnection) {
       if (this.status === STATUS.PLAYING) {
         this.pause();
@@ -264,9 +268,13 @@ export default class {
   }
 
   async seek(positionSeconds: number): Promise<void> {
+    const generation = ++this.playbackGeneration;
     this.status = STATUS.PAUSED;
 
     const voiceConnection = await this.ensureVoiceConnectionReady();
+    if (generation !== this.playbackGeneration) {
+      return;
+    }
 
     const currentSong = this.getCurrent();
 
@@ -279,8 +287,17 @@ export default class {
     }
 
     const { seek, to } = this.trackBounds(currentSong, positionSeconds);
-    const stream = await this.getStream(currentSong, { seek, to });
+    const owns = () =>
+      this.ownsPlayback(generation, voiceConnection, currentSong);
+    const stream = await this.getStream(currentSong, { seek, to }, owns);
+    if (!stream) {
+      return;
+    }
     const inlineVolume = await this.shouldInlineVolume();
+    if (!owns()) {
+      stream.destroy();
+      return;
+    }
     this.audioPlayer = createAudioPlayer({
       behaviors: {
         // Needs to be somewhat high for livestreams
@@ -305,7 +322,11 @@ export default class {
   }
 
   async play(): Promise<void> {
+    const generation = ++this.playbackGeneration;
     const voiceConnection = await this.ensureVoiceConnectionReady();
+    if (generation !== this.playbackGeneration) {
+      return;
+    }
 
     const currentSong = this.getCurrent();
 
@@ -335,17 +356,39 @@ export default class {
       }
     }
 
-    await this.startFreshStream(voiceConnection, currentSong);
+    await this.startFreshStream(voiceConnection, currentSong, generation);
+  }
+
+  private ownsPlayback(
+    generation: number,
+    connection: VoiceConnection,
+    song: QueuedSong,
+  ): boolean {
+    return (
+      generation === this.playbackGeneration &&
+      connection === this.voiceConnection &&
+      song === this.getCurrent()
+    );
   }
 
   private async startFreshStream(
     voiceConnection: VoiceConnection,
     currentSong: QueuedSong,
+    generation: number,
   ): Promise<void> {
+    const owns = () =>
+      this.ownsPlayback(generation, voiceConnection, currentSong);
     try {
       const { seek, to } = this.trackBounds(currentSong, 0);
-      const stream = await this.getStream(currentSong, { seek, to });
+      const stream = await this.getStream(currentSong, { seek, to }, owns);
+      if (!stream) {
+        return;
+      }
       const inlineVolume = await this.shouldInlineVolume();
+      if (!owns()) {
+        stream.destroy();
+        return;
+      }
       this.audioPlayer = createAudioPlayer({
         behaviors: {
           // Needs to be somewhat high for livestreams
@@ -376,6 +419,10 @@ export default class {
       }
       this.save();
     } catch (error: unknown) {
+      if (!owns()) {
+        return;
+      }
+
       const reason = error instanceof Error ? error.message : String(error);
 
       // A single unplayable track shouldn't halt the queue or surface to the
@@ -719,8 +766,9 @@ export default class {
 
   private async getStream(
     song: QueuedSong,
-    options: { seek?: number | undefined; to?: number | undefined } = {},
-  ): Promise<Readable> {
+    options: { seek?: number | undefined; to?: number | undefined },
+    owns: () => boolean,
+  ): Promise<Readable | null> {
     if (this.status === STATUS.PLAYING || this.status === STATUS.PAUSED) {
       // This stop() deliberately tears down the current stream so a new one can
       // take over (skip/back/seek). The old player still has the auto-advance
@@ -738,6 +786,11 @@ export default class {
     // YouTube and SoundCloud both resolve to a streamable URL via yt-dlp.
     const { ffmpegInput, ffmpegInputOptions, shouldCacheVideo } =
       await this.resolveYtDlpInput(song, options);
+
+    // A stop, seek or skip may have happened during yt-dlp resolution.
+    if (!owns()) {
+      return null;
+    }
 
     return this.createReadStream({
       url: ffmpegInput,
@@ -842,15 +895,21 @@ export default class {
     }
   }
 
-  private async onVoiceConnectionDisconnect(): Promise<void> {
+  private async onVoiceConnectionDisconnect(
+    connection: VoiceConnection,
+  ): Promise<void> {
+    const isCurrentDisconnect = () =>
+      this.voiceConnection === connection &&
+      connection.state.status === VoiceConnectionStatus.Disconnected;
+
     if (
-      !this.voiceConnection ||
-      this.voiceConnection.state.status !== VoiceConnectionStatus.Disconnected
+      this.voiceConnection !== connection ||
+      connection.state.status !== VoiceConnectionStatus.Disconnected
     ) {
       return;
     }
 
-    const disconnectedState = this.voiceConnection.state;
+    const disconnectedState = connection.state;
     if (
       disconnectedState.reason ===
         VoiceConnectionDisconnectReason.WebSocketClose &&
@@ -858,48 +917,39 @@ export default class {
     ) {
       try {
         await Promise.race([
-          entersState(
-            this.voiceConnection,
-            VoiceConnectionStatus.Connecting,
-            5_000,
-          ),
-          entersState(
-            this.voiceConnection,
-            VoiceConnectionStatus.Signalling,
-            5_000,
-          ),
+          entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+          entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
         ]);
-        return;
       } catch {
-        this.disconnect();
-        return;
-      }
-    }
-
-    if (this.voiceConnection.rejoinAttempts < 5) {
-      await sleep((this.voiceConnection.rejoinAttempts + 1) * 5_000);
-
-      if (
-        this.voiceConnection &&
-        this.voiceConnection.state.status === VoiceConnectionStatus.Disconnected
-      ) {
-        if (this.voiceConnection.rejoin()) {
-          return;
+        if (isCurrentDisconnect()) {
+          this.disconnect();
         }
       }
+      return;
     }
 
-    this.disconnect();
+    if (connection.rejoinAttempts < 5) {
+      await sleep((connection.rejoinAttempts + 1) * 5_000);
+
+      if (!isCurrentDisconnect() || connection.rejoin()) {
+        return;
+      }
+    }
+
+    if (isCurrentDisconnect()) {
+      this.disconnect();
+    }
   }
 
   private async ensureVoiceConnectionReady(): Promise<VoiceConnection> {
-    if (this.voiceConnection === null) {
+    const connection = this.voiceConnection;
+    if (connection === null) {
       throw new Error("Not connected to a voice channel.");
     }
 
-    await this.waitForVoiceConnectionReady(this.voiceConnection);
+    await this.waitForVoiceConnectionReady(connection);
 
-    return this.voiceConnection;
+    return connection;
   }
 
   private async waitForVoiceConnectionReady(

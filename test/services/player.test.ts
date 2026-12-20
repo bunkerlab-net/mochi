@@ -920,3 +920,106 @@ test("leave: persists the queue without a channel but keeps it in memory", () =>
   expect(row?.queue).toHaveLength(1);
   expect(player.getCurrent()?.url).toBe("a");
 });
+
+test("stop prevents delayed media resolution from restarting playback", async () => {
+  const player = makePlayer();
+  player.add(song());
+  const connection = { ...makeVoiceConnection(), subscribe: mock(() => {}) };
+  player.voiceConnection = connection as never;
+  const entered = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<typeof mediaSource>();
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = () => {
+    entered.resolve();
+    return delayed.promise;
+  };
+  try {
+    const pending = player.play();
+    await entered.promise;
+    player.stop();
+    delayed.resolve(mediaSource);
+    await pending;
+
+    expect(connection.subscribe).not.toHaveBeenCalled();
+    expect(player.getCurrent()).toBeNull();
+    expect(player.status).not.toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("a delayed failure cannot advance the replacement queue", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const entered = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<typeof mediaSource>();
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = () => {
+    entered.resolve();
+    return delayed.promise;
+  };
+  try {
+    const pending = player.play();
+    await entered.promise;
+    player.stop();
+    player.add(song({ url: "replacement" }));
+    delayed.reject(new Error("old lookup failed"));
+    await pending;
+
+    expect(player.getCurrent()?.url).toBe("replacement");
+    expect(player.status).not.toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("only the newest seek subscribes after waiting for media", async () => {
+  const player = makePlayer();
+  player.add(song());
+  const connection = { ...makeVoiceConnection(), subscribe: mock(() => {}) };
+  player.voiceConnection = connection as never;
+  const entered = Promise.withResolvers<void>();
+  const delayed = Promise.withResolvers<typeof mediaSource>();
+  const previous = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = () => {
+    entered.resolve();
+    return delayed.promise;
+  };
+  try {
+    const first = player.seek(10);
+    await entered.promise;
+    mediaResolvers.getYouTubeMediaSource = previous;
+    await player.seek(30);
+    delayed.resolve(mediaSource);
+    await first;
+
+    expect(connection.subscribe).toHaveBeenCalledTimes(1);
+    expect(player.getPosition()).toBe(30);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = previous;
+  }
+});
+
+test("a late voice recovery failure does not destroy the replacement connection", async () => {
+  const player = makePlayer();
+  const old = {
+    ...makeVoiceConnection(),
+    state: { status: "disconnected", reason: 0, closeCode: 4014 },
+  };
+  const replacement = { ...makeVoiceConnection(), destroy: mock(() => {}) };
+  player.voiceConnection = old as never;
+  const waiting = Promise.withResolvers<void>();
+  entersStateImpl = () => waiting.promise;
+
+  const onDisconnect = player["onVoiceConnectionDisconnect"] as (
+    connection: unknown,
+  ) => Promise<void>;
+  const recovery = onDisconnect.call(player, old);
+  player.voiceConnection = replacement as never;
+  waiting.reject(new Error("the old voice connection timed out"));
+  await recovery;
+
+  expect(replacement.destroy).not.toHaveBeenCalled();
+  expect(player.voiceConnection as unknown).toBe(replacement);
+});
