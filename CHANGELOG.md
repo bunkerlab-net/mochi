@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-20
+
 - Add a `/playnow` command that jumps a song to the front of the queue and starts it immediately, skipping the current track. It takes the same query (with autocomplete) and optional `shuffle`/`split` options as `/play`; on an empty or idle queue it simply starts the requested song instead of skipping past it.
 - Skipping while paused now continues playback: `/skip`, `/next`, and `/playnow` start the next track (or an autoplay pick at the end of the queue) even when the player was paused, instead of stopping.
 - Accept YouTube and YouTube Music channel links in `/play`: pasting a link such as `https://music.youtube.com/channel/UC17Plu6pe6IJVXUttD2uIWA` now queues that channel's (or artist's) tracks instead of searching YouTube for the URL text. Tracks come from the channel's uploads, newest first, capped by the server's `playlist-limit` setting (Mochi says so in its reply when the cap is hit).
@@ -590,7 +592,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial release
 
-[Unreleased]: https://github.com/bunkerlab-net/mochi/compare/v3.2.2...HEAD
+[Unreleased]: https://github.com/bunkerlab-net/mochi/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/bunkerlab-net/mochi/compare/v3.2.2...v3.3.0
 [3.2.2]: https://github.com/bunkerlab-net/mochi/compare/v3.2.1...v3.2.2
 [3.2.1]: https://github.com/bunkerlab-net/mochi/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/bunkerlab-net/mochi/compare/v3.1.1...v3.2.0
