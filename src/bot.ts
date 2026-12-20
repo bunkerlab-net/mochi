@@ -50,6 +50,7 @@ export default class {
         logger.error("bot", error);
         throw new Error(
           `Could not serialize /${command.slashCommand.name ?? ""} to JSON`,
+          { cause: error },
         );
       }
 
@@ -102,7 +103,9 @@ export default class {
             flags: MessageFlags.Ephemeral,
           });
         }
-      } catch {}
+      } catch {
+        // The interaction may have been deleted before the error reply.
+      }
     }
   }
 

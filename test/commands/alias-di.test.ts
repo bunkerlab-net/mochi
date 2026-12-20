@@ -13,8 +13,7 @@ const commands = container.getAll<Command>(TYPES.Command);
 
 const withPlayerManager = (name: string) => {
   const command = commands.find((c) => c.slashCommand.name === name) as
-    | (Command & { playerManager?: unknown })
-    | undefined;
+    (Command & { playerManager?: unknown }) | undefined;
   expect(command, `command /${name} is not registered`).toBeDefined();
   return command;
 };
@@ -28,8 +27,7 @@ test.each([["join"], ["summon"], ["skip"], ["next"]])(
 
 test("/playnow resolves its injected addQueryToQueue via DI", () => {
   const command = commands.find((c) => c.slashCommand.name === "playnow") as
-    | (Command & { addQueryToQueue?: unknown })
-    | undefined;
+    (Command & { addQueryToQueue?: unknown }) | undefined;
   expect(command, "command /playnow is not registered").toBeDefined();
   expect(command?.addQueryToQueue).toBeDefined();
 });

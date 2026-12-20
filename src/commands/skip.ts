@@ -42,8 +42,8 @@ export default class implements Command {
       // Defer up front: forwarding resolves the next track's media URL, which
       // can take longer than Discord's 3s interaction ack window.
       await Promise.all([player.forward(numToSkip), interaction.deferReply()]);
-    } catch (_: unknown) {
-      throw new Error("no song to skip to");
+    } catch (error: unknown) {
+      throw new Error("no song to skip to", { cause: error });
     }
 
     await interaction.editReply({

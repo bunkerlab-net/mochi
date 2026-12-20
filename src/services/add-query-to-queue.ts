@@ -157,7 +157,7 @@ export default class AddQueryToQueue {
       // rethrow it unchanged (logged upstream) so its reason reaches the user.
       if (error instanceof NoNextTrackError) {
         logger.warn("queue", "nothing to skip to", error);
-        throw new Error("no song to skip to");
+        throw new Error("no song to skip to", { cause: error });
       }
 
       throw error;
@@ -196,7 +196,7 @@ export default class AddQueryToQueue {
       queueAddResponseEphemeral ? { flags: MessageFlags.Ephemeral } : {},
     );
 
-    let [newSongs, extraMsg] = await this.resolveSongs({
+    const [resolvedSongs, extraMsg] = await this.resolveSongs({
       query,
       playlistLimit,
       shouldSplitChapters,
@@ -204,9 +204,7 @@ export default class AddQueryToQueue {
       player,
     });
 
-    if (shuffleAdditions) {
-      newSongs = shuffle(newSongs);
-    }
+    let newSongs = shuffleAdditions ? shuffle(resolvedSongs) : resolvedSongs;
 
     if (this.config.ENABLE_SPONSORBLOCK) {
       newSongs = await Promise.all(

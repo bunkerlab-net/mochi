@@ -19,9 +19,8 @@ mock.module("execa", () => ({
 }));
 
 const ytdlp = await import("../../src/utils/yt-dlp.js");
-const { default: prepareYtDlp } = await import(
-  "../../src/utils/prepare-yt-dlp.js"
-);
+const { default: prepareYtDlp } =
+  await import("../../src/utils/prepare-yt-dlp.js");
 
 let root: string;
 let withPython: string;

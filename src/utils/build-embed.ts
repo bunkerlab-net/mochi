@@ -73,11 +73,13 @@ export const buildPlayingMessageEmbed = (player: Player): EmbedBuilder => {
   message
     .setColor(player.status === STATUS.PLAYING ? "DarkGreen" : "DarkRed")
     .setTitle(player.status === STATUS.PLAYING ? "Now Playing" : "Paused")
-    .setDescription(`
+    .setDescription(
+      `
       **${getSongTitle(currentlyPlaying)}**
       Requested by: <@${requestedBy}>\n
       ${getPlayerUI(player)}
-    `)
+    `,
+    )
     .setFooter({ text: `Source: ${artist}` });
 
   if (thumbnailUrl) {

@@ -3,7 +3,7 @@
 </p>
 
 > [!IMPORTANT]
-> Mochi is a fork of [Muse](https://github.com/museofficial/muse), the self-hosted Discord music bot originally created by Max Isom. It has been rebuilt on the [Bun](https://bun.com) runtime with a modern toolchain (TypeScript 6, Drizzle, Biome) and is maintained under the [`bunkerlab-net`](https://github.com/bunkerlab-net) organization.
+> Mochi is a fork of [Muse](https://github.com/museofficial/muse), the self-hosted Discord music bot originally created by Max Isom. It has been rebuilt on the [Bun](https://bun.com) runtime with a modern toolchain (TypeScript, Drizzle, Bun’s built-in tooling) and is maintained under the [`bunkerlab-net`](https://github.com/bunkerlab-net) organization.
 >
 > Docker images are published to `ghcr.io/bunkerlab-net/mochi`.
 
@@ -36,7 +36,7 @@ Mochi runs entirely on [Bun](https://bun.com) — runtime, package manager, and 
 - **Discord:** discord.js 14 + `@discordjs/voice`
 - **Database:** Drizzle ORM over SQLite using Bun's built-in `bun:sqlite`
 - **Media:** `ffmpeg` + `yt-dlp`
-- **Tooling:** Biome (lint/format), `hk` (git hooks)
+- **Tooling:** `bun lint`, `bun fmt`, and `hk` (git hooks)
 
 ## Requirements
 

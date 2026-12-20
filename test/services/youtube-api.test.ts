@@ -8,9 +8,8 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
   getGuildSettings: async () => ({}),
 }));
 
-const { default: YoutubeAPI } = await import(
-  "../../src/services/youtube-api.js"
-);
+const { default: YoutubeAPI } =
+  await import("../../src/services/youtube-api.js");
 
 // The cache wrapper just runs the wrapped function; the function calls
 // `this.got(endpoint).json()`, which we stub to serve canned responses keyed by

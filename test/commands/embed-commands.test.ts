@@ -45,9 +45,8 @@ const playingPlayer = (overrides: Record<string, unknown> = {}) => ({
 const { default: Skip } = await import("../../src/commands/skip.js");
 const { default: Next } = await import("../../src/commands/next.js");
 const { default: Unskip } = await import("../../src/commands/unskip.js");
-const { default: NowPlaying } = await import(
-  "../../src/commands/now-playing.js"
-);
+const { default: NowPlaying } =
+  await import("../../src/commands/now-playing.js");
 const { default: Queue } = await import("../../src/commands/queue.js");
 const { default: Resume } = await import("../../src/commands/resume.js");
 

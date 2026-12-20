@@ -12,9 +12,8 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
 
 // inversify.config first to avoid the bot.ts <-> inversify.config TDZ.
 const { default: container } = await import("../../src/inversify.config.js");
-const { default: handleVoiceStateUpdate } = await import(
-  "../../src/events/voice-state-update.js"
-);
+const { default: handleVoiceStateUpdate } =
+  await import("../../src/events/voice-state-update.js");
 const { runMigrations } = await import("../../src/db/index.js");
 const { TYPES } = await import("../../src/types.js");
 

@@ -14,8 +14,10 @@
     "cache:clear-key-value": "bun run src/scripts/cache-clear-key-value.ts",
     "db:generate": "drizzle-kit generate",
     "dev": "bun --watch src/scripts/start.ts",
-    "lint": "biome check",
-    "lint:fix": "biome check --write",
+    "format": "bun fmt src test drizzle.config.ts package.json .release-it.json",
+    "format:check": "bun run format --check",
+    "lint:check": "bun lint --max-warnings=0 src test drizzle.config.ts",
+    "lint:fix": "bun run lint:check --fix",
     "release": "release-it",
     "start": "bun run src/scripts/migrate-and-start.ts",
     "typecheck": "tsc --noEmit"
@@ -62,7 +64,6 @@
     "xbytes": "^1.9.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.2",
     "@release-it/keep-a-changelog": "^8.0.1",
     "@types/bun": "^1.5.0",
     "@types/fluent-ffmpeg": "^2.1.28",

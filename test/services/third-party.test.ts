@@ -19,9 +19,8 @@ mock.module("p-retry", () => ({
   default: async (fn: () => Promise<unknown>) => fn(),
 }));
 
-const { default: ThirdParty } = await import(
-  "../../src/services/third-party.js"
-);
+const { default: ThirdParty } =
+  await import("../../src/services/third-party.js");
 
 const config = {
   SPOTIFY_CLIENT_ID: "id",

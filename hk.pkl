@@ -5,11 +5,16 @@ import "package://github.com/jdx/hk/releases/download/v2.7.0/hk@2.7.0#/Builtins.
 
 local linters = new Mapping<String, Step> {
   // https://hk.jdx.dev/builtins.html
-  // Lint JS/TS Files
-  ["biome"] = (Builtins.biome) {
-    exclude = List(".vscode/*.json", ".zed/*.json")
-    check = "bun biome check --error-on-warnings --no-errors-on-unmatched {{ files }}"
-    fix = "bun biome check --write --error-on-warnings --no-errors-on-unmatched {{ files }}"
+  ["bun_lint"] {
+    glob = List("src/**/*.ts", "test/**/*.ts", "drizzle.config.ts")
+    check = "bun lint --max-warnings=0 {{ files }}"
+    fix = "bun lint --max-warnings=0 --fix {{ files }}"
+  }
+  ["bun_format"] {
+    depends = List("bun_lint", "sort_package_json")
+    glob = List("src/**/*.ts", "test/**/*.ts", "drizzle.config.ts", "package.json", ".release-it.json")
+    check = "bun fmt --check {{ files }}"
+    fix = "bun fmt {{ files }}"
   }
   // Detect accidentally committed private keys
   ["detect_private_key"] = Builtins.detect_private_key

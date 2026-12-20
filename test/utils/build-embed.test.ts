@@ -7,9 +7,8 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
   getGuildSettings: async () => ({}),
 }));
 
-const { buildPlayingMessageEmbed, buildQueueEmbed } = await import(
-  "../../src/utils/build-embed.js"
-);
+const { buildPlayingMessageEmbed, buildQueueEmbed } =
+  await import("../../src/utils/build-embed.js");
 const { STATUS, MediaSource } = await import("../../src/services/player.js");
 
 const song = (overrides: Record<string, unknown> = {}) => ({

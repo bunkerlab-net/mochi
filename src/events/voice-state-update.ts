@@ -30,8 +30,7 @@ export default async (
   }
 
   const voiceChannel = newState.guild.channels.cache.get(channelId) as
-    | VoiceChannel
-    | undefined;
+    VoiceChannel | undefined;
   const { leaveIfNoListeners } = await getGuildSettings(player.guildId);
   if (
     !voiceChannel ||

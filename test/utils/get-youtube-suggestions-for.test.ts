@@ -9,9 +9,8 @@ const fakeGot = () => ({ json: async () => response });
 fakeGot.extend = () => fakeGot;
 mock.module("got", () => ({ default: fakeGot }));
 
-const { default: getYouTubeSuggestionsFor } = await import(
-  "../../src/utils/get-youtube-suggestions-for.js"
-);
+const { default: getYouTubeSuggestionsFor } =
+  await import("../../src/utils/get-youtube-suggestions-for.js");
 
 test("returns the suggestions array from the response", async () => {
   response = ["query", ["first", "second"]];

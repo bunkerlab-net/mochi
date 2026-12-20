@@ -58,7 +58,7 @@ export default class {
         return [songs, ""];
       }
 
-      throw new Error("that doesn't exist");
+      throw new Error("that doesn't exist", { cause: err });
     }
   }
 

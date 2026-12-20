@@ -17,9 +17,8 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
   getGuildSettings: async () => settings,
 }));
 
-const { default: AddQueryToQueue } = await import(
-  "../../src/services/add-query-to-queue.js"
-);
+const { default: AddQueryToQueue } =
+  await import("../../src/services/add-query-to-queue.js");
 const { MediaSource, STATUS } = await import("../../src/services/player.js");
 
 const song = (overrides: Record<string, unknown> = {}) => ({
