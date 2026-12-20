@@ -47,29 +47,38 @@ targets="${workdir}/targets.txt"
 gh api --paginate --slurp "repos/${repository}/compare/${prior_tag}...${release_tag}?per_page=100" \
   | jq '[.[].commits[]]' > "${compare_json}"
 
+# Preserve the repository and commit identity of each association so a foreign
+# PR cannot be mistaken for a same-numbered local PR.
+associations="${workdir}/associations.jsonl"
 jq -r '.[].sha' "${compare_json}" | while IFS= read -r sha; do
-  # A fork's commit can be linked to PRs in other repositories. Only include
-  # local PRs that actually landed in this release (not rolled-back squashes).
   gh api --paginate --slurp "repos/${repository}/commits/${sha}/pulls?per_page=100" \
-    | jq -r --arg repo "${repository}" --arg sha "${sha}" '
-        .[][]
-        | select(.base.repo.full_name == $repo and .merged_at != null and .merge_commit_sha == $sha)
-        | .number
+    | jq -c --arg sha "$sha" '
+        .[][] | {commit: $sha, repository: .base.repo.full_name,
+                  merge: .merge_commit_sha, merged_at, number}
       '
-done | sort -n | uniq > "${pr_numbers}"
+done > "${associations}"
 
-# Unqualified #numbers in imported history refer to the upstream repository.
-# Read bare closing keywords only on this release's first-parent history;
-# merged local PRs also supply repository-scoped closing issue references.
-jq -r '
+local_prs="${workdir}/local-prs.json"
+jq -s --arg repo "${repository}" '
+  map(select(.repository == $repo and .merged_at != null and .merge == .commit))
+' "${associations}" > "${local_prs}"
+jq -r '.[].number' "${local_prs}" | sort -nu > "${pr_numbers}"
+
+# Read bare closing keywords on first-parent paths: the release branch, plus
+# the topic branch of each verified local merge. Do not walk nested merge
+# parents, which can carry imports, or scan commits linked to a foreign PR.
+jq -r --arg repo "${repository}" --slurpfile local_prs "${local_prs}" --slurpfile associations "${associations}" '
   def first_parent_chain($commits):
     $commits[.] as $commit
     | if $commit == null then empty
       else $commit, ($commit.parents[0].sha // empty | first_parent_chain($commits))
       end;
   INDEX(.[]; .sha) as $commits
-  | (.[-1].sha // empty)
-  | first_parent_chain($commits)
+  | INDEX($associations[] | select(.repository != $repo); .commit) as $foreign
+  | [.[-1].sha, ($local_prs[0][] | $commits[.merge].parents[1].sha)]
+  | map(select(. != null) | first_parent_chain($commits))
+  | unique_by(.sha)[]
+  | select($foreign[.sha] == null)
   | .commit.message
   | scan("(?i)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([0-9]+)")
   | .[0]
@@ -89,7 +98,15 @@ while IFS= read -r pr_number; do
     continue
   fi
 
-  jq -r '.number, .closingIssuesReferences[]?.number' "${pr_json}" >> "${targets}"
+  # Even a local PR can close an issue in a different repository.
+  jq -r --arg repo "${repository}" '
+    ($repo | ascii_downcase) as $local
+    | .number, (
+        .closingIssuesReferences[]?
+        | select(((.repository.owner.login // "") + "/" + (.repository.name // "") | ascii_downcase) == $local)
+        | .number
+      )
+  ' "${pr_json}" >> "${targets}"
 done < "${pr_numbers}"
 
 target_numbers=()
