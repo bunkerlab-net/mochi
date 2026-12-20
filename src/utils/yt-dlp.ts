@@ -1,6 +1,7 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { execa } from "execa";
+import PQueue from "p-queue";
 import logger from "./logger.js";
 
 const YT_DLP_VERSION_TIMEOUT_MS = 15_000;
@@ -59,7 +60,7 @@ interface YtDlpSoundCloudEntry {
 }
 
 interface YtDlpSoundCloudResponse extends YtDlpSoundCloudEntry {
-  readonly entries?: readonly YtDlpSoundCloudEntry[];
+  readonly entries?: readonly (YtDlpSoundCloudEntry | null)[];
 }
 
 interface YtDlpFlatEntry {
@@ -310,6 +311,28 @@ export const updateYtDlp = async (): Promise<YtDlpUpdateResult> => {
   };
 };
 
+export class YtDlpMediaUnavailableError extends Error {
+  constructor(
+    message: string,
+    readonly reason: "unavailable" | "age-restricted",
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = "YtDlpMediaUnavailableError";
+  }
+}
+
+const classifyUnavailable = (detail: string) => {
+  if (/sign in to confirm your age/i.test(detail)) {
+    return "age-restricted";
+  }
+  return /(?:video unavailable|(?:this video|this track) is not available|(?:private|removed) video|video has been removed|members-only content|DRM protected|\[soundcloud\][\s\S]*HTTP Error (?:404|410)\b)/i.test(
+    detail,
+  )
+    ? "unavailable"
+    : null;
+};
+
 const extractMediaSource = async (
   url: string,
   extraArgs: string[],
@@ -354,6 +377,14 @@ const extractMediaSource = async (
       const detail =
         error.stderr?.trim() ?? error.shortMessage ?? "Unknown yt-dlp error";
       logger.warn("yt-dlp", `failed to extract ${url}: ${detail}`);
+      const reason = classifyUnavailable(detail);
+      if (reason) {
+        throw new YtDlpMediaUnavailableError(
+          `yt-dlp failed to extract media: ${detail}`,
+          reason,
+          { cause: error },
+        );
+      }
       throw new Error(`yt-dlp failed to extract media: ${detail}`, {
         cause: error,
       });
@@ -459,14 +490,67 @@ const toSoundCloudTrack = (
   };
 };
 
+const hydrateSoundCloudEntry = async (
+  entry: YtDlpSoundCloudEntry | null,
+  deadline: number,
+): Promise<YtDlpSoundCloudTrack | null> => {
+  if (!entry) return null;
+  const track = toSoundCloudTrack(entry);
+  if (!track || (entry.title && track.duration > 0)) return track;
+  const url = URL.parse(track.url);
+  if (
+    !url ||
+    url.protocol !== "https:" ||
+    ![
+      "soundcloud.com",
+      "www.soundcloud.com",
+      "m.soundcloud.com",
+      "on.soundcloud.com",
+      "snd.sc",
+    ].includes(url.host)
+  ) {
+    return track;
+  }
+  const timeout = Math.min(10_000, deadline - Date.now());
+  if (timeout <= 0) return track;
+  try {
+    const { stdout } = await execa(
+      getExecutable(),
+      [
+        "--dump-single-json",
+        "--no-playlist",
+        "--skip-download",
+        "--no-warnings",
+        "--no-cache-dir",
+        url.href,
+      ],
+      { timeout },
+    );
+    const details = JSON.parse(stdout) as YtDlpSoundCloudResponse;
+    if (!details.title || details.entries) return track;
+    // The extracted `url` can be a signed audio URL. Save the stable page URL.
+    return toSoundCloudTrack({
+      ...entry,
+      ...details,
+      webpage_url: details.webpage_url ?? track.url,
+    });
+  } catch (error) {
+    const detail = isExecaError(error)
+      ? (error.stderr ?? error.shortMessage ?? "")
+      : "";
+    return classifyUnavailable(detail) ? null : track;
+  }
+};
+
 /**
  * Resolve a SoundCloud URL into queueable track metadata via yt-dlp.
  *
- * A single `--dump-single-json` call transparently handles every SoundCloud link
+ * An initial `--dump-single-json` call handles each SoundCloud link
  * type: a track URL yields one object, while a set or user profile yields a
  * `playlist` object with `entries`. A flat-playlist dump lists set/profile entries
  * (url, title, uploader, duration) without resolving each stream — fast enough to
- * build queue metadata, with playback resolved lazily by getSoundCloudMediaSource.
+ * build queue metadata. Incomplete rows get bounded detail lookups; playable
+ * URLs are still resolved lazily by getSoundCloudMediaSource.
  * Degrades to an empty result on any failure so callers report "no songs found"
  * rather than falling back to an unrelated YouTube search of the raw URL.
  */
@@ -496,9 +580,17 @@ export const getSoundCloudSongs = async (
     const response = JSON.parse(stdout) as YtDlpSoundCloudResponse;
 
     if (response.entries) {
-      const tracks = response.entries
-        .map(toSoundCloudTrack)
-        .filter((track): track is YtDlpSoundCloudTrack => track !== null);
+      const queue = new PQueue({ concurrency: 3 });
+      const deadline = Date.now() + 15_000;
+      const tracks = (
+        await Promise.all(
+          response.entries
+            .slice(0, limit)
+            .map((entry) =>
+              queue.add(() => hydrateSoundCloudEntry(entry, deadline)),
+            ),
+        )
+      ).filter((track): track is YtDlpSoundCloudTrack => track !== null);
 
       const playlistUrl = response.webpage_url ?? url;
       return {

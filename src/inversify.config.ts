@@ -43,9 +43,19 @@ import LastfmAPI from "./services/lastfm-api.js";
 import SpotifyAPI from "./services/spotify-api.js";
 import ThirdParty from "./services/third-party.js";
 import YoutubeAPI from "./services/youtube-api.js";
+import SessionHistoryStore from "./services/session-history-store.js";
+import SessionPlayer from "./services/session-player.js";
 import { TYPES } from "./types.js";
 
 const container = new Container();
+container
+  .bind(TYPES.Services.SessionHistoryStore)
+  .to(SessionHistoryStore)
+  .inSingletonScope();
+container
+  .bind(TYPES.Services.SessionPlayer)
+  .to(SessionPlayer)
+  .inSingletonScope();
 
 // Intents
 const intents: GatewayIntentBits[] = [];

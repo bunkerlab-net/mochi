@@ -14,7 +14,9 @@ import handleGuildCreate from "./events/guild-create.js";
 import handleVoiceStateUpdate from "./events/voice-state-update.js";
 import container from "./inversify.config.js";
 import type Config from "./services/config.js";
+import type SessionPlayer from "./services/session-player.js";
 import { TYPES } from "./types.js";
+import { SESSION_BUTTON_PREFIX } from "./utils/build-session-message.js";
 import { isUserInVoice } from "./utils/channels.js";
 import errorMsg from "./utils/error-msg.js";
 import logger from "./utils/logger.js";
@@ -32,6 +34,8 @@ export default class {
   constructor(
     @inject(TYPES.Client) client: Client,
     @inject(TYPES.Config) config: Config,
+    @inject(TYPES.Services.SessionPlayer)
+    private readonly sessionPlayer?: SessionPlayer,
   ) {
     this.client = client;
     this.config = config;
@@ -41,6 +45,7 @@ export default class {
   }
 
   public async register(): Promise<void> {
+    await this.sessionPlayer?.prepareRecovery();
     // Load in commands
     for (const command of container.getAll<Command>(TYPES.Command)) {
       // Make sure we can serialize to JSON without errors
@@ -147,6 +152,13 @@ export default class {
         await command.execute(interaction);
       }
     } else if (interaction.isButton()) {
+      if (
+        interaction.customId.startsWith(SESSION_BUTTON_PREFIX) &&
+        this.sessionPlayer
+      ) {
+        await this.sessionPlayer.handleButton(interaction);
+        return;
+      }
       const command = this.commandsByButtonId.get(interaction.customId);
 
       if (!command) {
@@ -224,6 +236,12 @@ export default class {
       "bot",
       `ready! invite the bot with https://discordapp.com/oauth2/authorize?client_id=${this.client.user?.id ?? ""}&scope=bot%20applications.commands&permissions=36700160`,
     );
+
+    try {
+      await this.sessionPlayer?.recover(this.client);
+    } catch (error: unknown) {
+      logger.warn("bot", "failed to recover listening history", error);
+    }
 
     try {
       await restorePlayers();

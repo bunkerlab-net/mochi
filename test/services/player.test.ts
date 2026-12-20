@@ -27,10 +27,12 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
 }));
 
 const fakeReadable = () => ({
-  on: (event: string, cb: () => void) => {
+  on: (event: string, cb: (chunk?: Buffer) => void) => {
     // The prebuffer monitor settles on the input stream's "end"; fire it so
     // createReadStream resolves without waiting for the real timeout.
-    if (event === "end") {
+    if (event === "data") {
+      queueMicrotask(() => cb(Buffer.from("opus fixture")));
+    } else if (event === "end") {
       queueMicrotask(cb);
     }
   },
@@ -113,10 +115,11 @@ mock.module("@discordjs/voice", () => ({
   VoiceConnectionDisconnectReason: { WebSocketClose: 0 },
 }));
 
+let joinStatus = "ready";
 const speakingHandlers: Record<string, (userId: string) => void> = {};
 
 const makeVoiceConnection = () => ({
-  state: { status: "ready" },
+  state: { status: joinStatus },
   on: () => {},
   destroy() {},
   subscribe() {},
@@ -131,6 +134,9 @@ const makeVoiceConnection = () => ({
   },
 });
 
+const { default: ListeningSession } =
+  await import("../../src/services/listening-session.js");
+
 const {
   default: Player,
   STATUS,
@@ -139,7 +145,8 @@ const {
 
 // ---------------------------------------------------------------------------
 const fileCache = {
-  getPathFor: async () => null as string | null,
+  getEntryFor: async () => null as { path: string; generation: string } | null,
+  invalidate: async () => true,
   createWriteStream: () => fakeReadable(),
 };
 const autoplay = { getRelatedSongs: async () => [] as unknown[] };
@@ -159,12 +166,16 @@ type AnyPlayer = InstanceType<typeof Player> & Record<string, unknown>;
 
 let active: AnyPlayer | undefined;
 
-const makePlayer = (guildId = "guild-1") => {
+const makePlayer = (
+  guildId = "guild-1",
+  session?: InstanceType<typeof ListeningSession>,
+) => {
   const player = new Player(
     fileCache as never,
     guildId,
     autoplay as never,
     mediaResolvers as never,
+    session,
   ) as AnyPlayer;
   active = player;
   return player;
@@ -204,6 +215,7 @@ beforeEach(() => {
     isLive: false,
   };
   entersStateImpl = async () => {};
+  joinStatus = "ready";
   lastInlineVolume = undefined;
 });
 
@@ -530,12 +542,15 @@ test("getStream: SoundCloud sources resolve via yt-dlp", async () => {
 
 test("resolveYtDlpInput: uses a cached file when present", async () => {
   const player = makePlayer();
-  const original = fileCache.getPathFor;
-  fileCache.getPathFor = async () => "/cache/file";
+  const original = fileCache.getEntryFor;
+  fileCache.getEntryFor = async () => ({
+    path: "/cache/file",
+    generation: "test",
+  });
   player.add(song());
   player.voiceConnection = makeVoiceConnection() as never;
   await player.play();
-  fileCache.getPathFor = original;
+  fileCache.getEntryFor = original;
   expect(player.status).toBe(STATUS.PLAYING);
 });
 
@@ -1022,4 +1037,89 @@ test("a late voice recovery failure does not destroy the replacement connection"
 
   expect(replacement.destroy).not.toHaveBeenCalled();
   expect(player.voiceConnection as unknown).toBe(replacement);
+});
+
+test("connect retries one stalled handshake and shares the pending join", async () => {
+  const player = makePlayer();
+  joinStatus = "connecting";
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let attempts = 0;
+  entersStateImpl = () => {
+    if (++attempts === 1) {
+      entered.resolve();
+      return waiting.promise;
+    }
+    return Promise.resolve();
+  };
+  const first = player.connect(channel());
+  await entered.promise;
+  const second = player.connect(channel());
+  waiting.reject(new Error("voice handshake timed out"));
+  await Promise.all([first, second]);
+  expect(attempts).toBe(2);
+  expect(player.voiceConnection).not.toBeNull();
+});
+
+test("a cancelled join does not retry or leave a connection behind", async () => {
+  const player = makePlayer();
+  joinStatus = "connecting";
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  entersStateImpl = () => {
+    entered.resolve();
+    return waiting.promise;
+  };
+  const first = player.connect(channel());
+  await entered.promise;
+  player.disconnect();
+  waiting.resolve();
+  await expect(first).rejects.toThrow("cancelled");
+  expect(player.voiceConnection).toBeNull();
+});
+
+test("view updates coalesce and run after a failed edit", async () => {
+  const player = makePlayer();
+  const initial = Promise.withResolvers<void>();
+  let updates = 0;
+  player.setPlayingMessageUpdater(() => {
+    return ++updates === 1 ? initial.promise : Promise.resolve();
+  });
+  player.refreshPlayingMessage();
+  player.refreshPlayingMessage();
+  player.refreshPlayingMessage();
+  expect(updates).toBe(1);
+  initial.reject(new Error("Discord edit failed"));
+  await Bun.sleep(0);
+  expect(updates).toBe(2);
+});
+
+test("records owned Playing events, preserves a paused seek, and closes history on stop", async () => {
+  const save = mock(async () => {});
+  const session = new ListeningSession("guild-1", { save });
+  const player = makePlayer("guild-1", session);
+  const ch = channel();
+  await player.connect(ch);
+  player.add(song());
+  await player.play();
+
+  const currentAudio = player["audioPlayer"] as ReturnType<
+    typeof makeAudioPlayer
+  >;
+  const currentResource = player["audioResource"];
+  await currentAudio.emit("playing", {}, { resource: {} });
+  expect(session.snapshot()?.entries).toHaveLength(0);
+  await currentAudio.emit("playing", {}, { resource: currentResource });
+  expect(session.snapshot()?.entries).toHaveLength(1);
+
+  player.pause();
+  await player.seek(15, { preservePausedState: true });
+  expect(player.getPosition()).toBe(15);
+  expect(player.status).toBe(STATUS.PAUSED);
+
+  player.stop();
+  await session.flush();
+  expect(session.snapshot()?.endReason).toBe("stopped");
+  expect(session.snapshot()?.entries[0]?.status).toBe("stopped");
+  expect(save).toHaveBeenCalled();
 });

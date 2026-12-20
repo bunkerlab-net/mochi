@@ -416,7 +416,7 @@ export default class {
     description: string,
     videoDurationSeconds: number,
   ) {
-    const map = new Map<string, { offset: number; length: number }>();
+    const chapters: Array<[string, { offset: number; length: number }]> = [];
     let foundFirstTimestamp = false;
 
     const foundTimestamps: Array<{ name: string; offset: number }> = [];
@@ -429,7 +429,7 @@ export default class {
       }
 
       if (!foundFirstTimestamp) {
-        if (/0{1,2}:00/.test(timestamp)) {
+        if (parseTime(timestamp) === 0) {
           foundFirstTimestamp = true;
         } else {
           continue;
@@ -442,22 +442,26 @@ export default class {
       foundTimestamps.push({ name: chapterName, offset: seconds });
     }
 
-    for (const [i, { name, offset }] of foundTimestamps.entries()) {
-      const nextOffset = foundTimestamps[i + 1]?.offset;
-      map.set(name, {
-        offset,
-        length:
-          i === foundTimestamps.length - 1 || nextOffset === undefined
-            ? videoDurationSeconds - offset
-            : nextOffset - offset,
-      });
-    }
-
-    if (!map.size) {
+    if (
+      foundTimestamps.length === 0 ||
+      foundTimestamps.some(({ name, offset }, index) => {
+        const previous = foundTimestamps[index - 1];
+        return (
+          !name ||
+          !Number.isFinite(offset) ||
+          offset >= videoDurationSeconds ||
+          (previous !== undefined && offset <= previous.offset)
+        );
+      })
+    ) {
       return null;
     }
 
-    return map;
+    for (const [i, { name, offset }] of foundTimestamps.entries()) {
+      const nextOffset = foundTimestamps[i + 1]?.offset ?? videoDurationSeconds;
+      chapters.push([name, { offset, length: nextOffset - offset }]);
+    }
+    return chapters;
   }
 
   private async getVideosByID(

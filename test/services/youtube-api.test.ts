@@ -377,3 +377,28 @@ test("bounds concurrent video detail calls to three per API instance", async () 
   expect(peak).toBe(3);
   expect(result.map(([song]) => song?.url)).toEqual(ids);
 });
+
+test.each([
+  "0:00 intro\n1:30 middle\n1:10 backwards",
+  "0:00 intro\n4:20 past end",
+  "0:00 intro\n1:10",
+])("does not split malformed YouTube chapters: %s", async (description) => {
+  responses = {
+    videos: {
+      items: [
+        videoDetail("abcdefghijk", {
+          snippet: {
+            title: "Title",
+            channelTitle: "Channel",
+            liveBroadcastContent: "none",
+            description,
+            thumbnails: { medium: { url: "https://thumb/x.jpg" } },
+          },
+        }),
+      ],
+    },
+  };
+  const songs = await makeApi().getVideo("abcdefghijk", true);
+  expect(songs).toHaveLength(1);
+  expect(songs[0]?.length).toBe(200);
+});

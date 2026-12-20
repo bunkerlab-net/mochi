@@ -16,5 +16,7 @@ export const TYPES = {
     SpotifyAPI: Symbol("SpotifyAPI"),
     LastfmAPI: Symbol("LastfmAPI"),
     Autoplay: Symbol("Autoplay"),
+    SessionHistoryStore: Symbol("SessionHistoryStore"),
+    SessionPlayer: Symbol("SessionPlayer"),
   },
 };

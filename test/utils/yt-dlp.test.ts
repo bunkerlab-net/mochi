@@ -498,3 +498,61 @@ test("prepareYtDlp: continues when the update failed but a version remains", asy
     prepareYtDlp({ YT_DLP_AUTO_UPDATE: true } as never),
   ).resolves.toBeUndefined();
 });
+
+test("types a removed track distinctly from a temporary provider failure", async () => {
+  execaHandler = async () => {
+    throw execaError({ stderr: "[soundcloud] HTTP Error 410: Gone" });
+  };
+  await expect(
+    ytdlp.getSoundCloudMediaSource("https://soundcloud.com/u/gone"),
+  ).rejects.toBeInstanceOf(ytdlp.YtDlpMediaUnavailableError);
+
+  execaHandler = async () => {
+    throw execaError({ stderr: "[soundcloud] HTTP Error 503" });
+  };
+  await expect(
+    ytdlp.getSoundCloudMediaSource("https://soundcloud.com/u/available"),
+  ).rejects.not.toBeInstanceOf(ytdlp.YtDlpMediaUnavailableError);
+});
+
+test("hydrates sparse SoundCloud entries in order, dropping removed entries", async () => {
+  const playlistUrl = "https://soundcloud.com/user/sets/set";
+  const first = "https://soundcloud.com/user/first";
+  const removed = "https://soundcloud.com/user/gone";
+  const last = "https://soundcloud.com/user/last";
+  const requests: string[] = [];
+  execaHandler = async (_file, args) => {
+    const url = args.at(-1) ?? "";
+    requests.push(url);
+    if (url === playlistUrl) {
+      return {
+        stdout: JSON.stringify({
+          entries: [
+            null,
+            { url: first },
+            { url: removed },
+            { url: last, title: "Last", duration: 20 },
+          ],
+        }),
+      };
+    }
+    if (url === removed) {
+      throw execaError({ stderr: "[soundcloud] HTTP Error 404: Not Found" });
+    }
+    return {
+      stdout: JSON.stringify({
+        url: "https://media.example/signed",
+        title: "First",
+        duration: 45,
+      }),
+    };
+  };
+  const result = await ytdlp.getSoundCloudSongs(playlistUrl, 4);
+  expect(
+    result.tracks.map(({ url, title, duration }) => ({ url, title, duration })),
+  ).toEqual([
+    { url: first, title: "First", duration: 45 },
+    { url: last, title: "Last", duration: 20 },
+  ]);
+  expect(requests).toEqual([playlistUrl, first, removed]);
+});

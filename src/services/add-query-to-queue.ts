@@ -2,6 +2,7 @@ import shuffle from "array-shuffle";
 import {
   type ChatInputCommandInteraction,
   type GuildMember,
+  type GuildTextBasedChannel,
   MessageFlags,
 } from "discord.js";
 import { inject, injectable } from "inversify";
@@ -29,6 +30,7 @@ import {
   type SongMetadata,
   STATUS,
 } from "./player.js";
+import type SessionPlayer from "./session-player.js";
 
 @injectable()
 export default class AddQueryToQueue {
@@ -44,6 +46,8 @@ export default class AddQueryToQueue {
     @inject(TYPES.Config) private readonly config: Config,
     @inject(TYPES.KeyValueCache) cache: KeyValueCacheProvider,
     @inject(TYPES.Services.Autoplay) private readonly autoplay: Autoplay,
+    @inject(TYPES.Services.SessionPlayer)
+    private readonly sessionPlayer?: SessionPlayer,
   ) {
     this.sponsorBlockTimeoutDelay = config.SPONSORBLOCK_TIMEOUT;
     this.sponsorBlock = config.ENABLE_SPONSORBLOCK
@@ -113,7 +117,7 @@ export default class AddQueryToQueue {
       currentBeforeEnqueue,
     });
 
-    await this.buildQueueReply(
+    const receipt = this.buildQueueReply(
       interaction,
       newSongs,
       firstSong,
@@ -121,6 +125,17 @@ export default class AddQueryToQueue {
       didSkipCurrentTrack,
       extraMsg,
     );
+    const channel = interaction.channel;
+    if (this.sessionPlayer && channel?.isTextBased() && "guild" in channel) {
+      // Capture the session before Discord resolves the queue reply.
+      await this.sessionPlayer
+        .attachToReply(player, channel as GuildTextBasedChannel, receipt)
+        .catch((error: unknown) => {
+          // Queue mutations already succeeded; a failed card must not prompt a duplicate request.
+          logger.warn("queue", "could not publish the session player", error);
+        });
+    }
+    await receipt;
   }
 
   // Skips the freshly-enqueued front track into playback when a track was
@@ -433,18 +448,18 @@ export default class AddQueryToQueue {
     addToFrontOfQueue: boolean,
     skipCurrentTrack: boolean,
     extraMsg: string,
-  ): Promise<void> {
+  ) {
     let msg = extraMsg;
     if (msg !== "") {
       msg = ` (${msg})`;
     }
 
     if (newSongs.length === 1) {
-      await interaction.editReply(
+      return interaction.editReply(
         `hai, **${firstSong.title}** added to the${addToFrontOfQueue ? " front of the" : ""} queue${skipCurrentTrack ? " and current track skipped" : ""}${msg}`,
       );
     } else {
-      await interaction.editReply(
+      return interaction.editReply(
         `hai, **${firstSong.title}** and ${newSongs.length - 1} other songs were added to the${addToFrontOfQueue ? " front of the" : ""} queue${skipCurrentTrack ? " and current track skipped" : ""}${msg}`,
       );
     }

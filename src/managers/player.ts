@@ -1,7 +1,9 @@
 import { inject, injectable } from "inversify";
 import type Autoplay from "../services/autoplay.js";
 import type FileCacheProvider from "../services/file-cache.js";
+import ListeningSession from "../services/listening-session.js";
 import Player from "../services/player.js";
+import type SessionHistoryStore from "../services/session-history-store.js";
 import { TYPES } from "../types.js";
 
 @injectable()
@@ -13,6 +15,8 @@ export default class {
   constructor(
     @inject(TYPES.FileCache) fileCache: FileCacheProvider,
     @inject(TYPES.Services.Autoplay) autoplay: Autoplay,
+    @inject(TYPES.Services.SessionHistoryStore)
+    private readonly historyStore?: SessionHistoryStore,
   ) {
     this.guildPlayers = new Map();
     this.fileCache = fileCache;
@@ -23,12 +27,30 @@ export default class {
     let player = this.guildPlayers.get(guildId);
 
     if (!player) {
-      player = new Player(this.fileCache, guildId, this.autoplay);
+      player = new Player(
+        this.fileCache,
+        guildId,
+        this.autoplay,
+        undefined,
+        this.historyStore && new ListeningSession(guildId, this.historyStore),
+      );
 
       this.guildPlayers.set(guildId, player);
     }
 
     return player;
+  }
+
+  getExisting(guildId: string): Player | undefined {
+    return this.guildPlayers.get(guildId);
+  }
+
+  async flushListeningSessions(): Promise<void> {
+    await Promise.all(
+      [...this.guildPlayers.values()].map((player) =>
+        player.listeningSession?.flush(),
+      ),
+    );
   }
 
   disconnectAll(): void {

@@ -40,3 +40,18 @@ test("saveAndFreezeAll: runs without error across all players", () => {
   manager.get("guild-2");
   expect(() => manager.saveAndFreezeAll()).not.toThrow();
 });
+
+test("getExisting never creates a player and listening history can flush", async () => {
+  const save = mock(async () => {});
+  const manager = new PlayerManager(
+    {} as FileCacheProvider,
+    {} as Autoplay,
+    { save } as never,
+  );
+  expect(manager.getExisting("missing")).toBeUndefined();
+  const player = manager.get("guild-history");
+  expect(manager.getExisting("guild-history")).toBe(player);
+  player.listeningSession?.prepare("voice", "text");
+  await manager.flushListeningSessions();
+  expect(save).toHaveBeenCalled();
+});
