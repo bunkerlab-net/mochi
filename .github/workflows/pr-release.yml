@@ -23,7 +23,7 @@ jobs:
       id-token: write
     steps:
       - name: Login to GitHub Container Registry
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
@@ -117,7 +117,7 @@ jobs:
           docker buildx imagetools create ${tags} "${REGISTRY_IMAGE}:${SHA}-linux-amd64" "${REGISTRY_IMAGE}:${SHA}-linux-arm64"
 
       - name: Create comment
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: "pr-release"
           number: ${{ steps.read-pr-number.outputs.pr_number }}
