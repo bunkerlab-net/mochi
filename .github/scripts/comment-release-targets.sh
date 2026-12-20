@@ -43,14 +43,34 @@ compare_json="${workdir}/compare.json"
 pr_numbers="${workdir}/prs.txt"
 targets="${workdir}/targets.txt"
 
-gh api "repos/${repository}/compare/${prior_tag}...${release_tag}" > "${compare_json}"
+# Include every compare page; the tagged release commit is last.
+gh api --paginate --slurp "repos/${repository}/compare/${prior_tag}...${release_tag}?per_page=100" \
+  | jq '[.[].commits[]]' > "${compare_json}"
 
-jq -r '.commits[].sha' "${compare_json}" | while IFS= read -r sha; do
-  gh api "repos/${repository}/commits/${sha}/pulls" --jq '.[].number'
+jq -r '.[].sha' "${compare_json}" | while IFS= read -r sha; do
+  # A fork's commit can be linked to PRs in other repositories. Only include
+  # local PRs that actually landed in this release (not rolled-back squashes).
+  gh api --paginate --slurp "repos/${repository}/commits/${sha}/pulls?per_page=100" \
+    | jq -r --arg repo "${repository}" --arg sha "${sha}" '
+        .[][]
+        | select(.base.repo.full_name == $repo and .merged_at != null and .merge_commit_sha == $sha)
+        | .number
+      '
 done | sort -n | uniq > "${pr_numbers}"
 
+# Unqualified #numbers in imported history refer to the upstream repository.
+# Read bare closing keywords only on this release's first-parent history;
+# merged local PRs also supply repository-scoped closing issue references.
 jq -r '
-  .commits[].commit.message
+  def first_parent_chain($commits):
+    $commits[.] as $commit
+    | if $commit == null then empty
+      else $commit, ($commit.parents[0].sha // empty | first_parent_chain($commits))
+      end;
+  INDEX(.[]; .sha) as $commits
+  | (.[-1].sha // empty)
+  | first_parent_chain($commits)
+  | .commit.message
   | scan("(?i)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\s+#([0-9]+)")
   | .[0]
 ' "${compare_json}" > "${targets}"
