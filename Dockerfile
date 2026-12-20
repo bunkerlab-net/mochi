@@ -1,4 +1,4 @@
-FROM docker.io/oven/bun:1-alpine AS base
+FROM docker.io/oven/bun:1.5.0-alpine AS base
 
 ARG YT_DLP_VERSION=
 ENV MOCHI_BUNDLED_YT_DLP_PATH=/opt/yt-dlp/bin/yt-dlp
@@ -33,7 +33,7 @@ RUN apk add --no-cache build-base python3
 COPY package.json bun.lock bunfig.toml ./
 COPY patches ./patches
 
-# --production omits devDependencies (typescript, biome, drizzle-kit, release-it,
+# --production omits devDependencies (drizzle-kit, release-it,
 # @types/*). The runner copies this node_modules verbatim; no dev tooling ships
 # in the image.
 RUN bun install --frozen-lockfile --production

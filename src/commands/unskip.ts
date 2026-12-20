@@ -30,8 +30,8 @@ export default class implements Command {
       // Defer up front: going back re-resolves the previous track's media URL,
       // which can take longer than Discord's 3s interaction ack window.
       await Promise.all([player.back(), interaction.deferReply()]);
-    } catch (_: unknown) {
-      throw new Error("no song to go back to");
+    } catch (error: unknown) {
+      throw new Error("no song to go back to", { cause: error });
     }
 
     await interaction.editReply({

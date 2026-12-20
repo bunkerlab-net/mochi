@@ -15,9 +15,8 @@ mock.module("@discordjs/rest", () => ({
 
 // inversify.config first to avoid the bot.ts <-> inversify.config TDZ.
 const { default: container } = await import("../../src/inversify.config.js");
-const { default: handleGuildCreate, createGuildSettings } = await import(
-  "../../src/events/guild-create.js"
-);
+const { default: handleGuildCreate, createGuildSettings } =
+  await import("../../src/events/guild-create.js");
 const { db, runMigrations } = await import("../../src/db/index.js");
 const { setting } = await import("../../src/db/schema.js");
 const { TYPES } = await import("../../src/types.js");
@@ -47,7 +46,7 @@ test("handler throws when the client is not ready", async () => {
     id: "gc-2",
     fetchOwner: async () => ({ send: async () => {} }),
   };
-  expect(handleGuildCreate(guild as never)).rejects.toThrow(
+  await expect(handleGuildCreate(guild as never)).rejects.toThrow(
     "Client is not ready",
   );
 });

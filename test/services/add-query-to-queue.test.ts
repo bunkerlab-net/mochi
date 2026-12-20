@@ -17,9 +17,8 @@ mock.module("../../src/utils/get-guild-settings.js", () => ({
   getGuildSettings: async () => settings,
 }));
 
-const { default: AddQueryToQueue } = await import(
-  "../../src/services/add-query-to-queue.js"
-);
+const { default: AddQueryToQueue } =
+  await import("../../src/services/add-query-to-queue.js");
 const { MediaSource, STATUS } = await import("../../src/services/player.js");
 
 const song = (overrides: Record<string, unknown> = {}) => ({
@@ -126,7 +125,7 @@ test("adds a single song, connects, and replies", async () => {
 test("throws when no songs are found", async () => {
   const cmd = make({ getSongs: async () => [[], ""], player: fakePlayer() });
   const { interaction: i } = interaction();
-  expect(cmd.addToQueue({ ...baseArgs, interaction: i })).rejects.toThrow(
+  await expect(cmd.addToQueue({ ...baseArgs, interaction: i })).rejects.toThrow(
     "no songs found",
   );
 });

@@ -19,9 +19,8 @@ mock.module("execa", () => ({
 }));
 
 const ytdlp = await import("../../src/utils/yt-dlp.js");
-const { default: prepareYtDlp } = await import(
-  "../../src/utils/prepare-yt-dlp.js"
-);
+const { default: prepareYtDlp } =
+  await import("../../src/utils/prepare-yt-dlp.js");
 
 let root: string;
 let withPython: string;
@@ -128,7 +127,7 @@ test("getYouTubeMediaSource: falls back to the top-level download object", async
 
 test("getYouTubeMediaSource: throws when no url is returned", async () => {
   execaHandler = async () => ({ stdout: JSON.stringify({ is_live: false }) });
-  expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
+  await expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
     "did not return a playable media URL",
   );
 });
@@ -137,14 +136,14 @@ test("getYouTubeMediaSource: surfaces an execa stderr error", async () => {
   execaHandler = async () => {
     throw execaError({ stderr: "Video unavailable" });
   };
-  expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
+  await expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
     "yt-dlp failed to extract media: Video unavailable",
   );
 });
 
 test("getYouTubeMediaSource: throws a clean error on invalid JSON", async () => {
   execaHandler = async () => ({ stdout: "not json" });
-  expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
+  await expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
     "invalid response",
   );
 });
@@ -153,7 +152,9 @@ test("getYouTubeMediaSource: rethrows unexpected non-execa errors", async () => 
   execaHandler = async () => {
     throw new RangeError("weird");
   };
-  expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow("weird");
+  await expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
+    "weird",
+  );
 });
 
 test("getSoundCloudMediaSource: resolves a playable url", async () => {
@@ -176,7 +177,7 @@ test("getSoundCloudMediaSource: surfaces an execa stderr error", async () => {
   execaHandler = async () => {
     throw execaError({ stderr: "Track not found" });
   };
-  expect(
+  await expect(
     ytdlp.getSoundCloudMediaSource("https://soundcloud.com/u/track"),
   ).rejects.toThrow("yt-dlp failed to extract media: Track not found");
 });

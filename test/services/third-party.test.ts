@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
 import type Config from "../../src/services/config.js";
 
 // Replace the Spotify client and p-retry so the constructor's token refresh runs
@@ -19,9 +19,8 @@ mock.module("p-retry", () => ({
   default: async (fn: () => Promise<unknown>) => fn(),
 }));
 
-const { default: ThirdParty } = await import(
-  "../../src/services/third-party.js"
-);
+const { default: ThirdParty } =
+  await import("../../src/services/third-party.js");
 
 const config = {
   SPOTIFY_CLIENT_ID: "id",
@@ -63,4 +62,23 @@ test("cleanup is safe to call", async () => {
   instance = new ThirdParty(config);
   await tick();
   expect(() => instance?.cleanup()).not.toThrow();
+});
+
+test("refreshes again halfway through the token lifetime", async () => {
+  jest.useFakeTimers();
+  try {
+    const grant = mock(async () => ({
+      body: { access_token: "tok", expires_in: 2 },
+    }));
+    grantImpl = grant;
+    instance = new ThirdParty(config);
+    await jest.advanceTimersByTimeAsync(999);
+    expect(grant).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(grant).toHaveBeenCalledTimes(2);
+  } finally {
+    instance?.cleanup();
+    instance = undefined;
+    jest.useRealTimers();
+  }
 });

@@ -48,12 +48,13 @@ export default class {
   ): Promise<[SpotifyTrack[], QueuedPlaylist]> {
     const uri = spotifyURI.parse(url) as spotifyURI.Playlist;
 
-    let [{ body: playlistResponse }, { body: tracksResponse }] =
+    const [{ body: playlistResponse }, { body: firstTracksResponse }] =
       await Promise.all([
         this.spotify.getPlaylist(uri.id),
         this.spotify.getPlaylistTracks(uri.id, { limit: 50 }),
       ]);
 
+    let tracksResponse = firstTracksResponse;
     const items = tracksResponse.items.map(
       (playlistItem) => playlistItem.track,
     );

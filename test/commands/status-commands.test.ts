@@ -27,7 +27,9 @@ test("pause: throws when not playing", async () => {
     fakeManager({ status: STATUS.PAUSED, pause: () => {} }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("not currently playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow(
+    "not currently playing",
+  );
 });
 
 test("stop: stops an active, playing connection", async () => {
@@ -50,7 +52,7 @@ test("stop: throws when not connected", async () => {
     }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("not connected");
+  await expect(cmd.execute(interaction)).rejects.toThrow("not connected");
 });
 
 test("stop: throws when not playing", async () => {
@@ -58,7 +60,9 @@ test("stop: throws when not playing", async () => {
     fakeManager({ voiceConnection: {}, status: STATUS.PAUSED, stop: () => {} }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("not currently playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow(
+    "not currently playing",
+  );
 });
 
 test("loop: enables looping the current song", async () => {
@@ -78,7 +82,7 @@ test("loop: enables looping the current song", async () => {
 test("loop: throws when idle", async () => {
   const cmd = new Loop(fakeManager({ status: STATUS.IDLE }));
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("no song to loop");
+  await expect(cmd.execute(interaction)).rejects.toThrow("no song to loop");
 });
 
 test("loop-queue: enables looping the queue", async () => {
@@ -101,7 +105,7 @@ test("loop-queue: throws when idle", async () => {
     fakeManager({ status: STATUS.IDLE, queueSize: () => 5 }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("no songs to loop");
+  await expect(cmd.execute(interaction)).rejects.toThrow("no songs to loop");
 });
 
 test("loop-queue: throws when there are too few songs", async () => {
@@ -109,5 +113,5 @@ test("loop-queue: throws when there are too few songs", async () => {
     fakeManager({ status: STATUS.PLAYING, queueSize: () => 1 }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("not enough songs");
+  await expect(cmd.execute(interaction)).rejects.toThrow("not enough songs");
 });

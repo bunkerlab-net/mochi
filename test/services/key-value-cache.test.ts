@@ -72,12 +72,12 @@ test("derives the cache key from the function args when none is given", async ()
 
 test("throws when no options are supplied", async () => {
   const fn = async () => "x";
-  expect(cache.wrap(fn)).rejects.toThrow("Missing cache options");
+  await expect(cache.wrap(fn)).rejects.toThrow("Missing cache options");
 });
 
 test("throws when the cache key is too short", async () => {
   const fn = async () => "x";
-  expect(cache.wrap(fn, { expiresIn: 60, key: "ab" })).rejects.toThrow(
+  await expect(cache.wrap(fn, { expiresIn: 60, key: "ab" })).rejects.toThrow(
     "too short",
   );
 });

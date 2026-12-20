@@ -45,9 +45,8 @@ const playingPlayer = (overrides: Record<string, unknown> = {}) => ({
 const { default: Skip } = await import("../../src/commands/skip.js");
 const { default: Next } = await import("../../src/commands/next.js");
 const { default: Unskip } = await import("../../src/commands/unskip.js");
-const { default: NowPlaying } = await import(
-  "../../src/commands/now-playing.js"
-);
+const { default: NowPlaying } =
+  await import("../../src/commands/now-playing.js");
 const { default: Queue } = await import("../../src/commands/queue.js");
 const { default: Resume } = await import("../../src/commands/resume.js");
 
@@ -71,7 +70,7 @@ test("next: skips to the following track (inherits skip)", async () => {
 test("skip: rejects a non-positive count", async () => {
   const cmd = new Skip(fakeManager({ forward: async () => {} }));
   const { interaction } = fakeInteraction({ integers: { number: 0 } });
-  expect(cmd.execute(interaction)).rejects.toThrow("invalid number");
+  await expect(cmd.execute(interaction)).rejects.toThrow("invalid number");
 });
 
 test("skip: surfaces a friendly error when forwarding fails", async () => {
@@ -83,7 +82,7 @@ test("skip: surfaces a friendly error when forwarding fails", async () => {
     }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("no song to skip to");
+  await expect(cmd.execute(interaction)).rejects.toThrow("no song to skip to");
 });
 
 test("unskip: goes back to the previous track", async () => {
@@ -103,7 +102,9 @@ test("unskip: surfaces a friendly error when going back fails", async () => {
     }),
   );
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("no song to go back to");
+  await expect(cmd.execute(interaction)).rejects.toThrow(
+    "no song to go back to",
+  );
 });
 
 test("now-playing: replies with the current track", async () => {
@@ -116,7 +117,7 @@ test("now-playing: replies with the current track", async () => {
 test("now-playing: throws when nothing is playing", async () => {
   const cmd = new NowPlaying(fakeManager({ getCurrent: () => null }));
   const { interaction } = fakeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow(
+  await expect(cmd.execute(interaction)).rejects.toThrow(
     "nothing is currently playing",
   );
 });
@@ -183,7 +184,7 @@ test("resume: throws when already playing", async () => {
     }),
   );
   const { interaction } = resumeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("already playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow("already playing");
 });
 
 test("resume: throws when there is nothing to play", async () => {
@@ -196,5 +197,5 @@ test("resume: throws when there is nothing to play", async () => {
     }),
   );
   const { interaction } = resumeInteraction();
-  expect(cmd.execute(interaction)).rejects.toThrow("nothing to play");
+  await expect(cmd.execute(interaction)).rejects.toThrow("nothing to play");
 });

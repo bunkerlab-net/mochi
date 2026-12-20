@@ -1,0 +1,12 @@
+diff --git a/deps/binding.gyp b/deps/binding.gyp
+--- a/deps/binding.gyp
++++ b/deps/binding.gyp
+@@ -228,7 +228,7 @@
+                     },
+                 ],
+                 [
+-                    "target_arch==\"arm64\"",
++                    "OS!=\"linux\" and target_arch==\"arm64\"",
+                     {
+                         "defines": ["OPUS_ARM_MAY_HAVE_NEON_INTR"],
+                         "sources": [

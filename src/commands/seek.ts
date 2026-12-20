@@ -47,7 +47,7 @@ export default class implements Command {
 
     const time = interaction.options.getString("time", true);
 
-    let seekTime = 0;
+    let seekTime: number;
 
     if (time.includes(":")) {
       seekTime = parseTime(time);

@@ -354,11 +354,13 @@ const extractMediaSource = async (
       const detail =
         error.stderr?.trim() ?? error.shortMessage ?? "Unknown yt-dlp error";
       logger.warn("yt-dlp", `failed to extract ${url}: ${detail}`);
-      throw new Error(`yt-dlp failed to extract media: ${detail}`);
+      throw new Error(`yt-dlp failed to extract media: ${detail}`, {
+        cause: error,
+      });
     }
 
     if (error instanceof SyntaxError) {
-      throw new Error("yt-dlp returned an invalid response.");
+      throw new Error("yt-dlp returned an invalid response.", { cause: error });
     }
 
     throw error;

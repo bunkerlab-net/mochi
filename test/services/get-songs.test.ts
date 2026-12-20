@@ -96,7 +96,7 @@ test("searches YouTube for a non-url query", async () => {
 
 test("throws when a Spotify url is given but Spotify is disabled", async () => {
   const getSongs = makeGetSongs({ search: async () => [] });
-  expect(
+  await expect(
     getSongs.getSongs("https://open.spotify.com/track/abc", 50, false),
   ).rejects.toThrow("Spotify is not enabled");
 });

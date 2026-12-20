@@ -3,7 +3,7 @@
 </p>
 
 > [!IMPORTANT]
-> Mochi is a fork of [Muse](https://github.com/museofficial/muse), the self-hosted Discord music bot originally created by Max Isom. It has been rebuilt on the [Bun](https://bun.com) runtime with a modern toolchain (TypeScript 6, Drizzle, Biome) and is maintained under the [`bunkerlab-net`](https://github.com/bunkerlab-net) organization.
+> Mochi is a fork of [Muse](https://github.com/museofficial/muse), the self-hosted Discord music bot originally created by Max Isom. It has been rebuilt on the [Bun](https://bun.com) runtime with a modern toolchain (TypeScript, Drizzle, Bun’s built-in tooling) and is maintained under the [`bunkerlab-net`](https://github.com/bunkerlab-net) organization.
 >
 > Docker images are published to `ghcr.io/bunkerlab-net/mochi`.
 
@@ -31,12 +31,12 @@ Mochi is a self-hosted Discord music bot for small to medium servers — think a
 ## Stack
 
 Mochi runs entirely on [Bun](https://bun.com) — runtime, package manager, and bundler.
-- **Runtime:** Bun `1.3.14` (Node.js 24+ compatible)
-- **Language:** TypeScript 6 (strict)
+- **Runtime:** Bun `1.5.0` (Node.js 26 tooling)
+- **Language:** TypeScript (strict, checked with `bun check`)
 - **Discord:** discord.js 14 + `@discordjs/voice`
 - **Database:** Drizzle ORM over SQLite using Bun's built-in `bun:sqlite`
 - **Media:** `ffmpeg` + `yt-dlp`
-- **Tooling:** Biome (lint/format), `hk` (git hooks)
+- **Tooling:** `bun lint`, `bun fmt`, and `hk` (git hooks)
 
 ## Requirements
 
@@ -99,8 +99,8 @@ Keep the same `DISCORD_TOKEN`, reuse the same `/data` volume, and point the serv
 ### From source (Bun)
 
 **Prerequisites:**
-- [Bun](https://bun.com) `1.3.14` or newer
-- Node.js 24 or newer
+- [Bun](https://bun.com) `1.5.0` or newer
+- Node.js 26 (for development tooling and native dependency builds)
 - `ffmpeg` (4.1 or later)
 - `yt-dlp` on your `PATH` (or set `YT_DLP_PATH` to its full path)
 

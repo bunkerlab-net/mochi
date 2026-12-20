@@ -27,7 +27,7 @@ test("replay: throws when nothing is playing", async () => {
   const cmd = new Replay(fakeManager(playing({ getCurrent: () => null })));
   const { interaction } = fakeInteraction();
 
-  expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
 });
 
 test("replay: throws for a livestream", async () => {
@@ -36,7 +36,9 @@ test("replay: throws for a livestream", async () => {
   );
   const { interaction } = fakeInteraction();
 
-  expect(cmd.execute(interaction)).rejects.toThrow("can't replay a livestream");
+  await expect(cmd.execute(interaction)).rejects.toThrow(
+    "can't replay a livestream",
+  );
 });
 
 test("seek: parses a colon timestamp and seeks", async () => {
@@ -66,14 +68,14 @@ test("seek: throws when seeking past the end", async () => {
   const cmd = new Seek(fakeManager(playing()));
   const { interaction } = fakeInteraction({ strings: { time: "500" } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("past the end");
+  await expect(cmd.execute(interaction)).rejects.toThrow("past the end");
 });
 
 test("seek: throws when nothing is playing", async () => {
   const cmd = new Seek(fakeManager(playing({ getCurrent: () => null })));
   const { interaction } = fakeInteraction({ strings: { time: "10" } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
 });
 
 test("seek: throws for a livestream", async () => {
@@ -82,7 +84,7 @@ test("seek: throws for a livestream", async () => {
   );
   const { interaction } = fakeInteraction({ strings: { time: "10" } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow(
+  await expect(cmd.execute(interaction)).rejects.toThrow(
     "can't seek in a livestream",
   );
 });
@@ -102,19 +104,19 @@ test("fseek: throws when the seek value is missing", async () => {
   const cmd = new ForwardSeek(fakeManager(playing()));
   const { interaction } = fakeInteraction();
 
-  expect(cmd.execute(interaction)).rejects.toThrow("missing seek value");
+  await expect(cmd.execute(interaction)).rejects.toThrow("missing seek value");
 });
 
 test("fseek: throws when seeking past the end", async () => {
   const cmd = new ForwardSeek(fakeManager(playing({ getPosition: () => 190 })));
   const { interaction } = fakeInteraction({ strings: { time: "30" } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("past the end");
+  await expect(cmd.execute(interaction)).rejects.toThrow("past the end");
 });
 
 test("fseek: throws when nothing is playing", async () => {
   const cmd = new ForwardSeek(fakeManager(playing({ getCurrent: () => null })));
   const { interaction } = fakeInteraction({ strings: { time: "10" } });
 
-  expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
+  await expect(cmd.execute(interaction)).rejects.toThrow("nothing is playing");
 });
