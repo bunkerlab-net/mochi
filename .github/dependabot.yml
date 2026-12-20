@@ -30,3 +30,9 @@ updates:
     open-pull-requests-limit: 10
     cooldown:
       default-days: 1
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      time: "10:00"
