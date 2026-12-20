@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix YouTube playlists that contain private or deleted videos queueing the same tracks repeatedly: YouTube counts those videos in the playlist total but never returns them, so Mochi kept re-requesting the first page trying to reach the count. It now stops when YouTube reports no further pages.
 - Add a `mix` option to `/play` and `/playnow`: `mix:true` queues the resolved track followed by that track's YouTube mix (radio), filling up to the server's `playlist-limit`, so a dynamic playlist starts right away instead of when the queue runs dry. A mix comes from a single video, so a query that resolves several tracks keeps the first as the seed; non-YouTube tracks, a limit with no room, and videos without a mix all say so in the reply.
 - Add an `autoplay` option to `/play` and `/playnow`: `autoplay:true|false` overrides the server's autoplay setting for the current session only. With no override set the server setting applies, and once you set one it sticks for the rest of the session, so a later `/play` that omits the option keeps it. The override is dropped when the session ends (`/stop`, or Mochi leaving an empty voice channel), while `/disconnect` keeps it along with the queue.
+- Add a shared player with playback and queue controls. Use `/now-playing` to open it in Discord; private queue confirmations stay private.
+- Keep listening history and its Discord message links across restarts, alongside Mochi’s existing queue recovery.
+- Improve playback reliability for stalled Discord voice joins and interrupted streams. A failed voice join no longer changes the queue.
+- Improve YouTube and SoundCloud handling with bounded retries, clearer unavailable-track errors, and support for `snd.sc` links. Self-hosters can optionally mount a YouTube cookies file for authorized playback.
+
 
 ## [3.2.2] - 2026-06-20
 
