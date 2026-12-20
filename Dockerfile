@@ -33,7 +33,7 @@ RUN apk add --no-cache build-base python3
 COPY package.json bun.lock bunfig.toml ./
 COPY patches ./patches
 
-# --production omits devDependencies (typescript, drizzle-kit, release-it,
+# --production omits devDependencies (drizzle-kit, release-it,
 # @types/*). The runner copies this node_modules verbatim; no dev tooling ships
 # in the image.
 RUN bun install --frozen-lockfile --production

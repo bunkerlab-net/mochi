@@ -32,7 +32,7 @@ Mochi is a self-hosted Discord music bot for small to medium servers — think a
 
 Mochi runs entirely on [Bun](https://bun.com) — runtime, package manager, and bundler.
 - **Runtime:** Bun `1.5.0` (Node.js 24+ compatible)
-- **Language:** TypeScript 6 (strict)
+- **Language:** TypeScript (strict, checked with `bun check`)
 - **Discord:** discord.js 14 + `@discordjs/voice`
 - **Database:** Drizzle ORM over SQLite using Bun's built-in `bun:sqlite`
 - **Media:** `ffmpeg` + `yt-dlp`

@@ -19,7 +19,7 @@
     /* Decorators (required by inversify) */
     "experimentalDecorators": true,
 
-    /* Emit — bun builds the app, tsc is typecheck-only */
+    /* Emit — Bun builds the app; bun check only reports type errors */
     "noEmit": true,
     "skipLibCheck": true,
 
