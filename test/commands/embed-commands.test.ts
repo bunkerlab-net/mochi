@@ -3,7 +3,10 @@ import {
   ChannelType,
   type ChatInputCommandInteraction,
   Collection,
+  MessageFlags,
 } from "discord.js";
+import type SessionPlayer from "../../src/services/session-player.js";
+import { NoNextTrackError } from "../../src/utils/errors.js";
 import { fakeInteraction, fakeManager } from "../helpers/discord.js";
 
 // build-embed is intentionally NOT mocked: it is a local source module that
@@ -34,6 +37,7 @@ const nowPlayingSong = () => ({
 const playingPlayer = (overrides: Record<string, unknown> = {}) => ({
   getCurrent: () => nowPlayingSong(),
   getQueue: () => [],
+  listeningSession: { snapshot: () => ({ id: "session-1" }) },
   queueSize: () => 0,
   getPosition: () => 0,
   getVolume: () => 100,
@@ -77,7 +81,7 @@ test("skip: surfaces a friendly error when forwarding fails", async () => {
   const cmd = new Skip(
     fakeManager({
       forward: async () => {
-        throw new Error("end");
+        throw new NoNextTrackError();
       },
     }),
   );
@@ -89,15 +93,20 @@ test("unskip: goes back to the previous track", async () => {
   const back = mock(async () => {});
   const cmd = new Unskip(fakeManager(playingPlayer({ back })));
   const { interaction } = fakeInteraction();
+  const followUp = mock(async () => {});
+  const deleteReply = mock(async () => {});
+  Object.assign(interaction, { followUp, deleteReply });
   await cmd.execute(interaction);
   expect(back).toHaveBeenCalled();
+  expect(followUp).toHaveBeenCalled();
+  expect(deleteReply).toHaveBeenCalled();
 });
 
 test("unskip: surfaces a friendly error when going back fails", async () => {
   const cmd = new Unskip(
     fakeManager({
       back: async () => {
-        throw new Error("start");
+        throw new Error("No songs in queue to go back to.");
       },
     }),
   );
@@ -107,15 +116,37 @@ test("unskip: surfaces a friendly error when going back fails", async () => {
   );
 });
 
-test("now-playing: replies with the current track", async () => {
-  const cmd = new NowPlaying(fakeManager(playingPlayer()));
-  const { interaction } = fakeInteraction();
+const playerUrl = "https://discord.com/channels/guild-1/channel-1/message-1";
+const sessionUi = () => {
+  const ensureMessage = mock(async () => playerUrl);
+  return {
+    service: { ensureMessage } as unknown as SessionPlayer,
+    ensureMessage,
+  };
+};
+const textChannel = { isTextBased: () => true, guild: { id: "guild-1" } };
+
+test("now-playing: defers privately and links to the shared player", async () => {
+  const { service, ensureMessage } = sessionUi();
+  const player = playingPlayer();
+  const cmd = new NowPlaying(fakeManager(player), service);
+  const { interaction, replyPayloads } = fakeInteraction();
+  const deferReply = mock(async () => {});
+  Object.assign(interaction, { channel: textChannel, deferReply });
   await cmd.execute(interaction);
-  expect(true).toBe(true);
+  expect(deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+  expect(ensureMessage).toHaveBeenCalledWith(player, textChannel);
+  expect(replyPayloads[0]).toEqual({
+    content: `[Go to player](${playerUrl})`,
+    allowedMentions: { parse: [] },
+  });
 });
 
-test("now-playing: throws when nothing is playing", async () => {
-  const cmd = new NowPlaying(fakeManager({ getCurrent: () => null }));
+test("now-playing: throws when there is no listening session", async () => {
+  const cmd = new NowPlaying(
+    fakeManager({ getCurrent: () => null }),
+    sessionUi().service,
+  );
   const { interaction } = fakeInteraction();
   await expect(cmd.execute(interaction)).rejects.toThrow(
     "nothing is currently playing",
@@ -153,6 +184,7 @@ const resumeInteraction = () => {
   const interaction = {
     guild: { id: "guild-1" },
     member: { voice: { channel }, user: { id: "u1" } },
+    channel: textChannel,
     deferReply: async () => {},
     editReply: async (message: unknown) => {
       replies.push(message);
@@ -166,6 +198,7 @@ test("resume: connects and resumes playback", async () => {
   const play = mock(async () => {});
   const cmd = new Resume(
     fakeManager(playingPlayer({ status: STATUS.PAUSED, connect, play })),
+    sessionUi().service,
   );
   const { interaction, replies } = resumeInteraction();
   await cmd.execute(interaction);
@@ -182,6 +215,7 @@ test("resume: throws when already playing", async () => {
       connect: async () => {},
       play: async () => {},
     }),
+    sessionUi().service,
   );
   const { interaction } = resumeInteraction();
   await expect(cmd.execute(interaction)).rejects.toThrow("already playing");
@@ -195,7 +229,73 @@ test("resume: throws when there is nothing to play", async () => {
       connect: async () => {},
       play: async () => {},
     }),
+    sessionUi().service,
   );
   const { interaction } = resumeInteraction();
   await expect(cmd.execute(interaction)).rejects.toThrow("nothing to play");
+});
+
+test("resume: keeps an existing voice connection and links to the shared player", async () => {
+  const connect = mock(async () => {});
+  const play = mock(async () => {});
+  const { service, ensureMessage } = sessionUi();
+  const player = playingPlayer({
+    status: STATUS.PAUSED,
+    voiceConnection: {},
+    connect,
+    play,
+  });
+  const { interaction, replies } = resumeInteraction();
+  await new Resume(fakeManager(player), service).execute(interaction);
+  expect(connect).not.toHaveBeenCalled();
+  expect(play).toHaveBeenCalled();
+  expect(ensureMessage).toHaveBeenCalledWith(player, textChannel);
+  expect(replies[0]).toEqual({
+    content: `The paper lantern glows again. [Go to player](${playerUrl})`,
+    allowedMentions: { parse: [] },
+  });
+});
+
+test("skip: propagates unexpected media failures", async () => {
+  const failure = new Error("media lookup failed");
+  const cmd = new Skip(
+    fakeManager({
+      forward: async () => {
+        throw failure;
+      },
+    }),
+  );
+  await expect(cmd.execute(fakeInteraction().interaction)).rejects.toBe(
+    failure,
+  );
+});
+
+test("unskip preserves an unexpected playback error", async () => {
+  const cmd = new Unskip(
+    fakeManager({
+      back: async () => {
+        throw new Error("voice connection lost");
+      },
+    }),
+  );
+  const { interaction } = fakeInteraction();
+  await expect(cmd.execute(interaction)).rejects.toThrow(
+    "voice connection lost",
+  );
+});
+
+test("unskip keeps the public result if removing the ephemeral receipt fails", async () => {
+  const cmd = new Unskip(
+    fakeManager({ back: async () => {}, getCurrent: () => null }),
+  );
+  const { interaction } = fakeInteraction();
+  const followUp = mock(async () => {});
+  Object.assign(interaction, {
+    followUp,
+    deleteReply: mock(async () => {
+      throw new Error("receipt expired");
+    }),
+  });
+  await cmd.execute(interaction);
+  expect(followUp).toHaveBeenCalledTimes(1);
 });

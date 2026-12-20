@@ -22,6 +22,7 @@ import { getGuildSettings } from "../utils/get-guild-settings.js";
 import { getGuild, getGuildId, getMemberUserId } from "../utils/interaction.js";
 import logger from "../utils/logger.js";
 import { trimTrackEdges } from "../utils/trim-track-edges.js";
+import uniqueSongs from "../utils/unique-songs.js";
 import type Autoplay from "./autoplay.js";
 import type Config from "./config.js";
 import type KeyValueCacheProvider from "./key-value-cache.js";
@@ -84,20 +85,44 @@ export default class AddQueryToQueue {
       getMemberVoiceChannel(interaction.member as GuildMember) ??
       getMostPopularVoiceChannel(getGuild(interaction));
 
+    const currentBeforeEnqueue = player.getCurrent();
+    const queueEntryBefore = player.getCurrentQueueEntryId();
     const {
       newSongs,
       firstSong,
-      currentBeforeEnqueue,
       extraMsg: initialExtraMsg,
-    } = await this.prepareAndEnqueueSongs({
+      privateReceipt,
+    } = await this.prepareSongs({
       query,
-      addToFrontOfQueue,
       shuffleAdditions,
       shouldSplitChapters,
       queueMix,
       player,
       interaction,
     });
+
+    const needsConnection = player.voiceConnection === null;
+    if (needsConnection) {
+      const connection = player.connect(targetVoiceChannel);
+      player.prepareAudio(
+        player.getCurrent() ?? {
+          ...firstSong,
+          addedInChannelId: interaction.channelId,
+          requestedBy: getMemberUserId(interaction),
+        },
+      );
+      await connection;
+    } else {
+      await player.ensureVoiceConnectionReady({ disconnectOnTimeout: true });
+    }
+    this.addSongsToQueue({
+      newSongs,
+      addToFrontOfQueue,
+      immediatePlaylist: skipCurrentTrack,
+      player,
+      interaction,
+    });
+    logger.info("queue", `queued ${newSongs.length} song(s)`);
 
     // Session-scoped autoplay override, applied once the query actually
     // queued something. player.forget() drops it when the session ends.
@@ -107,7 +132,7 @@ export default class AddQueryToQueue {
 
     const extraMsg = await this.connectAndPlay(
       player,
-      targetVoiceChannel,
+      needsConnection,
       interaction,
       currentBeforeEnqueue !== null,
       initialExtraMsg,
@@ -117,27 +142,48 @@ export default class AddQueryToQueue {
       player,
       skipCurrentTrack,
       currentBeforeEnqueue,
+      queueEntryBefore,
     });
 
-    const receipt = this.buildQueueReply(
-      interaction,
-      newSongs,
-      firstSong,
-      addToFrontOfQueue,
-      didSkipCurrentTrack,
-      extraMsg,
-    );
+    const sendReceipt = (publicationNote = "") =>
+      this.buildQueueReply(
+        interaction,
+        newSongs,
+        firstSong,
+        addToFrontOfQueue,
+        didSkipCurrentTrack,
+        extraMsg,
+        publicationNote,
+      );
+    const receipt = sendReceipt();
     const channel = interaction.channel;
-    if (this.sessionPlayer && channel?.isTextBased() && "guild" in channel) {
-      // Capture the session before Discord resolves the queue reply.
-      await this.sessionPlayer
-        .attachToReply(player, channel as GuildTextBasedChannel, receipt)
-        .catch((error: unknown) => {
-          // Queue mutations already succeeded; a failed card must not prompt a duplicate request.
-          logger.warn("queue", "could not publish the session player", error);
-        });
-    }
+    const publication =
+      !privateReceipt &&
+      this.sessionPlayer &&
+      channel?.isTextBased() &&
+      "guild" in channel
+        ? // Capture the session before Discord resolves the queue reply.
+          this.sessionPlayer
+            .attachToReply(player, channel as GuildTextBasedChannel, receipt)
+            .then(
+              () => true,
+              (error: unknown) => {
+                logger.warn(
+                  "queue",
+                  "could not publish the session player",
+                  error,
+                );
+                return false;
+              },
+            )
+        : Promise.resolve(true);
     await receipt;
+    if (!(await publication)) {
+      // Queue mutations already succeeded; do not invite a duplicate request.
+      await sendReceipt(
+        "\nThe player card could not be shown. Check my channel permissions, then try /now-playing.",
+      ).catch(() => undefined);
+    }
   }
 
   // Skips the freshly-enqueued front track into playback when a track was
@@ -146,10 +192,12 @@ export default class AddQueryToQueue {
     player,
     skipCurrentTrack,
     currentBeforeEnqueue,
+    queueEntryBefore,
   }: {
     player: Player;
     skipCurrentTrack: boolean;
     currentBeforeEnqueue: QueuedSong | null;
+    queueEntryBefore: number | null;
   }): Promise<boolean> {
     // Skip only when the track that was playing when we enqueued is still the
     // current one. On an idle/empty queue the new song becomes current and
@@ -159,7 +207,8 @@ export default class AddQueryToQueue {
     const shouldSkip =
       skipCurrentTrack &&
       currentBeforeEnqueue !== null &&
-      player.getCurrent() === currentBeforeEnqueue;
+      player.getCurrent() === currentBeforeEnqueue &&
+      player.getCurrentQueueEntryId() === queueEntryBefore;
     if (!shouldSkip) {
       return false;
     }
@@ -183,9 +232,8 @@ export default class AddQueryToQueue {
     return true;
   }
 
-  private async prepareAndEnqueueSongs({
+  private async prepareSongs({
     query,
-    addToFrontOfQueue,
     shuffleAdditions,
     shouldSplitChapters,
     queueMix,
@@ -193,7 +241,6 @@ export default class AddQueryToQueue {
     interaction,
   }: {
     query: string;
-    addToFrontOfQueue: boolean;
     shuffleAdditions: boolean;
     shouldSplitChapters: boolean;
     queueMix: boolean;
@@ -202,8 +249,8 @@ export default class AddQueryToQueue {
   }): Promise<{
     newSongs: SongMetadata[];
     firstSong: SongMetadata;
-    currentBeforeEnqueue: QueuedSong | null;
     extraMsg: string;
+    privateReceipt: boolean;
   }> {
     const guildId = getGuildId(interaction);
     const settings = await getGuildSettings(guildId);
@@ -221,7 +268,9 @@ export default class AddQueryToQueue {
       player,
     });
 
-    let newSongs = shuffleAdditions ? shuffle(resolvedSongs) : resolvedSongs;
+    let newSongs = shuffleAdditions
+      ? shuffle(uniqueSongs(resolvedSongs))
+      : resolvedSongs;
 
     if (this.config.ENABLE_SPONSORBLOCK) {
       newSongs = await Promise.all(
@@ -229,24 +278,17 @@ export default class AddQueryToQueue {
       );
     }
 
-    // Capture the current track right before enqueueing so the skip decision
-    // uses identity: if the previous track ends (or the queue advances) while
-    // we resolve songs, getCurrent() differs and we won't skip the request.
-    const currentBeforeEnqueue = player.getCurrent();
-
-    this.addSongsToQueue({ newSongs, addToFrontOfQueue, player, interaction });
-
-    logger.info(
-      "queue",
-      `queued ${newSongs.length} song(s) from "${query}"${addToFrontOfQueue ? " (front of queue)" : ""}`,
-    );
-
     const firstSong = newSongs[0];
     if (!firstSong) {
       throw new Error("no songs found");
     }
 
-    return { newSongs, firstSong, currentBeforeEnqueue, extraMsg };
+    return {
+      newSongs,
+      firstSong,
+      extraMsg,
+      privateReceipt: queueAddResponseEphemeral,
+    };
   }
 
   // Resolve a query into the tracks to enqueue, turning it into a YouTube mix
@@ -375,11 +417,13 @@ export default class AddQueryToQueue {
   private addSongsToQueue({
     newSongs,
     addToFrontOfQueue,
+    immediatePlaylist,
     player,
     interaction,
   }: {
     newSongs: SongMetadata[];
     addToFrontOfQueue: boolean;
+    immediatePlaylist: boolean;
     player: Player;
     interaction: ChatInputCommandInteraction;
   }): void {
@@ -388,7 +432,8 @@ export default class AddQueryToQueue {
     // reverse for front insertion to keep the queue in newSongs order. Playlist
     // songs always append (add ignores immediate for them), so skip reversal.
     const enqueueOrder =
-      addToFrontOfQueue && !newSongs.some((song) => song.playlist)
+      addToFrontOfQueue &&
+      (immediatePlaylist || !newSongs.some((song) => song.playlist))
         ? [...newSongs].reverse()
         : newSongs;
 
@@ -399,23 +444,21 @@ export default class AddQueryToQueue {
           addedInChannelId: interaction.channelId,
           requestedBy: getMemberUserId(interaction),
         },
-        { immediate: addToFrontOfQueue },
+        { immediate: addToFrontOfQueue, immediatePlaylist },
       );
     });
   }
 
   private async connectAndPlay(
     player: Player,
-    targetVoiceChannel: Parameters<Player["connect"]>[0],
+    needsConnection: boolean,
     interaction: ChatInputCommandInteraction,
     wasPlayingSong: boolean,
     extraMsg: string,
   ): Promise<string> {
     let statusMsg = "";
 
-    if (player.voiceConnection === null) {
-      await player.connect(targetVoiceChannel);
-
+    if (needsConnection) {
       // Resume / start playback
       await player.play();
 
@@ -450,6 +493,7 @@ export default class AddQueryToQueue {
     addToFrontOfQueue: boolean,
     skipCurrentTrack: boolean,
     extraMsg: string,
+    publicationNote = "",
   ) {
     let msg = extraMsg;
     if (msg !== "") {
@@ -461,8 +505,8 @@ export default class AddQueryToQueue {
     const skip = skipCurrentTrack ? " and current track skipped" : "";
     const suffix =
       newSongs.length === 1
-        ? `** added to the${queuePosition} queue${skip}${msg}`
-        : `** and ${newSongs.length - 1} other songs were added to the${queuePosition} queue${skip}${msg}`;
+        ? `** added to the${queuePosition} queue${skip}${msg}${publicationNote}`
+        : `** and ${newSongs.length - 1} other songs were added to the${queuePosition} queue${skip}${msg}${publicationNote}`;
     const title = escapeMarkdown(firstSong.title);
     const allowed = Math.max(0, 2000 - prefix.length - suffix.length);
     const visibleTitle =

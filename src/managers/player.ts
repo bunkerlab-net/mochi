@@ -5,6 +5,7 @@ import type FileCacheProvider from "../services/file-cache.js";
 import ListeningSession from "../services/listening-session.js";
 import Player from "../services/player.js";
 import type SessionHistoryStore from "../services/session-history-store.js";
+import type YoutubeAPI from "../services/youtube-api.js";
 import { TYPES } from "../types.js";
 
 @injectable()
@@ -19,6 +20,7 @@ export default class {
     @inject(TYPES.Services.SessionHistoryStore)
     private readonly historyStore?: SessionHistoryStore,
     @inject(TYPES.Config) private readonly config?: Config,
+    @inject(TYPES.Services.YoutubeAPI) private readonly youtube?: YoutubeAPI,
   ) {
     this.guildPlayers = new Map();
     this.fileCache = fileCache;
@@ -36,6 +38,7 @@ export default class {
         undefined,
         this.historyStore && new ListeningSession(guildId, this.historyStore),
         this.config?.PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
+        this.youtube?.findAudioFallback.bind(this.youtube),
       );
 
       this.guildPlayers.set(guildId, player);

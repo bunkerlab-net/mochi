@@ -40,6 +40,10 @@ RUN bun install --frozen-lockfile --production
 
 FROM base AS runner
 
+# yt-dlp uses Node 26 only for YouTube EJS; Mochi itself runs on Bun.
+RUN apk add --no-cache 'nodejs-current~26'
+ENV MOCHI_YT_DLP_JS_RUNTIME=node:/usr/bin/node
+
 # Run as the image's baked-in non-root "bun" user (uid 1000). Setting USER before
 # WORKDIR means both directories below are created owned by bun: /data holds the
 # SQLite DB + media cache, /usr/app is the app root and working directory.

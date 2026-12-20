@@ -402,3 +402,85 @@ test.each([
   expect(songs).toHaveLength(1);
   expect(songs[0]?.length).toBe(200);
 });
+
+test("selects only a public alternative recording and never fetches the original ID", async () => {
+  const media = (await import("../../src/services/player.js")).MediaSource;
+  const original = {
+    source: media.Youtube,
+    url: "abcdefghijk",
+    title: "North Band - Winter Morning (Official Music Video)",
+    artist: "North Band",
+    length: 200,
+    offset: 0,
+    playlist: null,
+    isLive: false,
+    thumbnailUrl: null,
+  };
+  const makeCandidate = (
+    id: string,
+    options: {
+      public?: boolean;
+      restricted?: boolean;
+      title?: string;
+      live?: boolean;
+      duration?: string;
+    } = {},
+  ) => {
+    const item = videoDetail(id);
+    return {
+      ...item,
+      status: {
+        privacyStatus: options.public === false ? "unlisted" : "public",
+        uploadStatus: "processed",
+        embeddable: true,
+      },
+      contentDetails: {
+        ...item.contentDetails,
+        duration: options.duration ?? item.contentDetails.duration,
+        ...(options.restricted
+          ? { contentRating: { ytRating: "ytAgeRestricted" } }
+          : {}),
+      },
+      snippet: {
+        ...item.snippet,
+        title: options.title ?? "North Band - Winter Morning (Official Audio)",
+        channelTitle: "North Band - Topic",
+        liveBroadcastContent: options.live ? "live" : "none",
+      },
+    };
+  };
+  const candidates = [
+    makeCandidate("unlisted001", { public: false }),
+    makeCandidate("restricted1", { restricted: true }),
+    makeCandidate("remix000001", {
+      title: "North Band - Winter Morning Remix",
+    }),
+    makeCandidate("differentsg", { title: "Another Song" }),
+    makeCandidate("toolong0001", { duration: "PT30M" }),
+    makeCandidate("live0000001", { live: true }),
+    makeCandidate("publicgood1"),
+    makeCandidate("publicgood2"),
+  ];
+  responses = {
+    search: {
+      items: [original.url, ...candidates.map(({ id }) => id)].map(
+        (videoId) => ({ id: { videoId } }),
+      ),
+    },
+    videos: { items: candidates },
+  };
+  const api = makeApi();
+  expect((await api.findAudioFallback(original))?.url).toBe("publicgood1");
+  const details = requests.find(({ endpoint }) => endpoint === "videos");
+  expect(JSON.stringify(details?.params)).not.toContain(original.url);
+  responses = { search: { items: [] } };
+  expect(await api.findAudioFallback(original)).toBeNull();
+  expect(await api.findAudioFallback({ ...original, isLive: true })).toBeNull();
+  expect(
+    await api.findAudioFallback({
+      ...original,
+      title: "Hello",
+      artist: "Official Channel",
+    }),
+  ).toBeNull();
+});

@@ -1,5 +1,5 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
-import type { ChatInputCommandInteraction } from "discord.js";
+import { type ChatInputCommandInteraction, MessageFlags } from "discord.js";
 import { inject, injectable } from "inversify";
 import type PlayerManager from "../managers/player.js";
 import { TYPES } from "../types.js";
@@ -26,17 +26,27 @@ export default class implements Command {
   ): Promise<void> {
     const player = this.playerManager.get(getGuildId(interaction));
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     try {
-      // Defer up front: going back re-resolves the previous track's media URL,
-      // which can take longer than Discord's 3s interaction ack window.
-      await Promise.all([player.back(), interaction.deferReply()]);
+      await player.back();
     } catch (error: unknown) {
-      throw new Error("no song to go back to", { cause: error });
+      if (
+        error instanceof Error &&
+        error.message === "No songs in queue to go back to."
+      ) {
+        throw new Error("no song to go back to", { cause: error });
+      }
+      throw error;
     }
 
-    await interaction.editReply({
-      content: "back 'er up'",
+    // Complete the private defer before sending a public follow-up. Discord
+    // treats the first follow-up after a defer as an edit with the same flags.
+    await interaction.editReply("Returned to the previous track.");
+    await interaction.followUp({
+      content: "Back to the previous track.",
       embeds: player.getCurrent() ? [buildPlayingMessageEmbed(player)] : [],
+      allowedMentions: { parse: [] },
     });
+    await interaction.deleteReply().catch(() => undefined);
   }
 }

@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeAll, expect, mock, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
+  readFileSync,
+  statSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -574,4 +577,52 @@ test("tries the format probe once and preserves the provider's availability time
   const media = await ytdlp.getYouTubeMediaSource("abcdefghijk");
   expect(flags).toEqual(["--check-formats", "--no-check-formats"]);
   expect(media.availableAt).toBe(2_000_000_000);
+});
+
+test("YouTube authentication uses a private disposable copy and omits it for public fallback and SoundCloud", async () => {
+  const key = "YT_DLP_COOKIES_PATH";
+  const previous = process.env[key];
+  const source = path.join(root, "synthetic-source.txt");
+  writeFileSync(source, "auth-fixture");
+  process.env[key] = source;
+
+  let tempFile: string | undefined;
+  const calls: string[][] = [];
+  execaHandler = async (_file, args) => {
+    calls.push(args);
+    const index = args.indexOf("--cookies");
+    if (index !== -1) {
+      tempFile = args[index + 1]!;
+      expect(tempFile).not.toBe(source);
+      expect(readFileSync(tempFile, "utf8")).toBe("auth-fixture");
+      if (process.platform !== "win32") {
+        expect(statSync(tempFile).mode & 0o777).toBe(0o600);
+        expect(statSync(path.dirname(tempFile)).mode & 0o777).toBe(0o700);
+      }
+    }
+    return { stdout: JSON.stringify({ url: "https://media.example/audio" }) };
+  };
+  try {
+    await ytdlp.getYouTubeMediaSource("abcdefghijk");
+    expect(tempFile).toBeDefined();
+    expect(existsSync(path.dirname(tempFile!))).toBe(false);
+    expect(readFileSync(source, "utf8")).toBe("auth-fixture");
+    await ytdlp.getYouTubeMediaSource("abcdefghijk", { useCookies: false });
+    await ytdlp.getSoundCloudMediaSource("https://soundcloud.com/example/song");
+    expect(calls[1]).not.toContain("--cookies");
+    expect(calls[1]).toContain("--ignore-config");
+    expect(calls[2]).not.toContain("--cookies");
+
+    execaHandler = async (_file, args) => {
+      tempFile = args[args.indexOf("--cookies") + 1];
+      throw execaError({ stderr: `sensitive diagnostic: ${tempFile}` });
+    };
+    await expect(ytdlp.getYouTubeMediaSource("abcdefghijk")).rejects.toThrow(
+      /^Authenticated YouTube media extraction failed\.$/,
+    );
+    expect(existsSync(path.dirname(tempFile!))).toBe(false);
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
 });

@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { runMigrations } from "../../src/db/index.js";
 import { loadPlayerState } from "../../src/utils/player-state.js";
+import { YtDlpMediaUnavailableError } from "../../src/utils/yt-dlp.js";
+import type { SongMetadata } from "../../src/services/player.js";
 
 // ---------------------------------------------------------------------------
 // Mock player.ts's heavy dependencies. get-guild-settings is mocked to keep the
@@ -169,6 +171,7 @@ let active: AnyPlayer | undefined;
 const makePlayer = (
   guildId = "guild-1",
   session?: InstanceType<typeof ListeningSession>,
+  findAudioFallback?: (song: SongMetadata) => Promise<SongMetadata | null>,
 ) => {
   const player = new Player(
     fileCache as never,
@@ -176,6 +179,8 @@ const makePlayer = (
     autoplay as never,
     mediaResolvers as never,
     session,
+    undefined,
+    findAudioFallback,
   ) as AnyPlayer;
   active = player;
   return player;
@@ -1210,4 +1215,85 @@ test("an advertised future start does not attempt to open the stream early", asy
   } finally {
     mediaResolvers.getYouTubeMediaSource = previous;
   }
+});
+
+test("plays a separate public alternative without account cookies", async () => {
+  const alternative = song({ url: "public-song", title: "Public recording" });
+  const lookup = mock(async () => alternative);
+  const player = makePlayer("fallback-guild", undefined, lookup);
+  const requested = song({ url: "original-song", requestedBy: "requester" });
+  player.add(requested);
+  player.voiceConnection = makeVoiceConnection() as never;
+
+  const resolver = mediaResolvers.getYouTubeMediaSource;
+  const replace = mock(async (id: string, opts?: { useCookies?: boolean }) => {
+    if (id === requested.url) {
+      throw new YtDlpMediaUnavailableError(
+        "Sign in to confirm your age",
+        "age-restricted",
+      );
+    }
+    expect(opts).toEqual({ useCookies: false });
+    return mediaSource;
+  });
+  mediaResolvers.getYouTubeMediaSource = replace;
+  try {
+    await player.play();
+    expect(lookup).toHaveBeenCalledWith(requested);
+    expect(replace).toHaveBeenCalledTimes(2);
+    expect(player.getCurrent()).toMatchObject({
+      url: "public-song",
+      requestedBy: "requester",
+      publicFallback: true,
+    });
+    expect(player.status).toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = resolver;
+  }
+});
+
+test("keeps the requested queue entry if the public alternative also fails", async () => {
+  const player = makePlayer("failed-alternative", undefined, async () =>
+    song({ url: "fallback" }),
+  );
+  const original = song({ url: "restricted" });
+  player.add(original);
+  player.voiceConnection = makeVoiceConnection() as never;
+  const resolver = mediaResolvers.getYouTubeMediaSource;
+  mediaResolvers.getYouTubeMediaSource = async (id?: string) => {
+    if (id === original.url)
+      throw new YtDlpMediaUnavailableError("Age check", "age-restricted");
+    throw new Error("alternative unavailable");
+  };
+  try {
+    await expect(player.play()).rejects.toThrow("Age check");
+    expect(player.getCurrent()).toBe(original);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = resolver;
+  }
+});
+
+test("an existing voice timeout can disconnect without discarding the queue", async () => {
+  const player = makePlayer("recover-existing");
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  entersStateImpl = async () => {
+    throw new Error("voice timeout");
+  };
+  await expect(
+    player.ensureVoiceConnectionReady({ disconnectOnTimeout: true }),
+  ).rejects.toThrow("voice timeout");
+  expect(player.getCurrent()).not.toBeNull();
+  expect(player.voiceConnection).toBeNull();
+});
+
+test("numbered queue identities distinguish consecutive requests for the same track", () => {
+  const player = makePlayer();
+  const item = song();
+  player.add(item);
+  player.add(item);
+  const originalVersion = player.getCurrentQueueEntryId();
+  player.manualForward(1);
+  expect(player.getCurrent()).toBe(item);
+  expect(player.getCurrentQueueEntryId()).not.toBe(originalVersion);
 });

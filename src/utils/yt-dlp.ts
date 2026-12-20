@@ -1,4 +1,5 @@
 import { promises as fs, constants as fsConstants } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { execa } from "execa";
 import PQueue from "p-queue";
@@ -338,6 +339,7 @@ const classifyUnavailable = (detail: string) => {
 const extractMediaSource = async (
   url: string,
   extraArgs: string[],
+  authenticated = false,
 ): Promise<YtDlpMediaSource> => {
   logger.debug("yt-dlp", `resolving media source for ${url}`);
 
@@ -403,8 +405,19 @@ const extractMediaSource = async (
     if (isExecaError(error)) {
       const detail =
         error.stderr?.trim() ?? error.shortMessage ?? "Unknown yt-dlp error";
-      logger.warn("yt-dlp", `failed to extract ${url}: ${detail}`);
       const reason = classifyUnavailable(detail);
+      if (authenticated) {
+        // The process command and error detail can include authentication data.
+        if (reason) {
+          throw new YtDlpMediaUnavailableError(
+            "YouTube media is unavailable.",
+            reason,
+          );
+        }
+        // eslint-disable-next-line preserve-caught-error -- The original error can contain authentication data.
+        throw new Error("Authenticated YouTube media extraction failed.");
+      }
+      logger.warn("yt-dlp", `failed to extract ${url}: ${detail}`);
       if (reason) {
         throw new YtDlpMediaUnavailableError(
           `yt-dlp failed to extract media: ${detail}`,
@@ -427,11 +440,68 @@ const extractMediaSource = async (
 
 export const getYouTubeMediaSource = async (
   videoIdOrUrl: string,
-): Promise<YtDlpMediaSource> =>
-  extractMediaSource(toYouTubeWatchUrl(videoIdOrUrl), [
+  { useCookies = true }: { useCookies?: boolean } = {},
+): Promise<YtDlpMediaSource> => {
+  const url = toYouTubeWatchUrl(videoIdOrUrl);
+  const args = [
     "--extractor-args",
     "youtube:player_client=android_vr,default,-ios",
-  ]);
+  ];
+  const parsed = URL.parse(url);
+  const allowedHost =
+    parsed?.protocol === "https:" &&
+    [
+      "www.youtube.com",
+      "youtube.com",
+      "music.youtube.com",
+      "youtu.be",
+    ].includes(parsed.host);
+  if (allowedHost) {
+    args.push(
+      "--js-runtimes",
+      firstNonEmpty(process.env["MOCHI_YT_DLP_JS_RUNTIME"]) ?? "node",
+    );
+  }
+  const input =
+    allowedHost && useCookies
+      ? process.env["YT_DLP_COOKIES_PATH"]?.trim()
+      : undefined;
+  if (!input) {
+    return extractMediaSource(
+      url,
+      useCookies ? args : [...args, "--ignore-config", "--no-cookies"],
+    );
+  }
+
+  let directory: string | undefined;
+  try {
+    directory = await fs.mkdtemp(path.join(tmpdir(), "mochi-youtube-"));
+    const cookieFile = path.join(directory, "cookies.txt");
+    await fs.copyFile(input, cookieFile, fsConstants.COPYFILE_EXCL);
+    await fs.chmod(cookieFile, 0o600);
+    return await extractMediaSource(
+      url,
+      [...args, "--cookies", cookieFile],
+      true,
+    );
+  } catch (error) {
+    if (error instanceof YtDlpMediaUnavailableError) throw error;
+    // eslint-disable-next-line preserve-caught-error -- The original error can contain authentication data.
+    throw new Error("Authenticated YouTube media extraction failed.");
+  } finally {
+    if (directory) {
+      try {
+        await fs.rm(directory, { recursive: true, force: true });
+      } catch {
+        // The directory is private; do not expose credential paths in logs.
+        logger.warn(
+          "yt-dlp",
+          "Could not remove a temporary YouTube authentication file.",
+        );
+      }
+    }
+  }
+};
 
 export const getSoundCloudMediaSource = async (
   url: string,

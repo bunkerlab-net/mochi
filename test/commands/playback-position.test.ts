@@ -8,6 +8,7 @@ const playing = (overrides: Record<string, unknown> = {}) => ({
   getCurrent: () => ({ isLive: false, length: 200 }),
   getPosition: () => 0,
   seek: mock(async () => {}),
+  replay: mock(async () => {}),
   forwardSeek: mock(async () => {}),
   ...overrides,
 });
@@ -19,7 +20,7 @@ test("replay: seeks to the start of the current song", async () => {
 
   await cmd.execute(interaction);
 
-  expect(player.seek).toHaveBeenCalledWith(0);
+  expect(player.replay).toHaveBeenCalledTimes(1);
   expect(replies[0]).toContain("replayed");
 });
 

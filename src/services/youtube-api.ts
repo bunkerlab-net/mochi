@@ -9,6 +9,10 @@ import {
   ONE_MINUTE_IN_SECONDS,
 } from "../utils/constants.js";
 import { parseTime } from "../utils/time.js";
+import {
+  buildAudioFallbackQuery,
+  rankAudioFallbackCandidates,
+} from "../utils/youtube-audio-fallback.js";
 import type Config from "./config.js";
 import type KeyValueCacheProvider from "./key-value-cache.js";
 import {
@@ -22,6 +26,13 @@ interface VideoDetailsResponse {
   contentDetails: {
     videoId: string;
     duration: string;
+    contentRating?: { ytRating?: string };
+    regionRestriction?: { allowed?: string[]; blocked?: string[] };
+  };
+  status?: {
+    privacyStatus?: string;
+    uploadStatus?: string;
+    embeddable?: boolean;
   };
   snippet: {
     title: string;
@@ -103,24 +114,7 @@ export default class {
     query: string,
     shouldSplitChapters: boolean,
   ): Promise<SongMetadata[]> {
-    const params = {
-      searchParams: {
-        part: "snippet",
-        q: query,
-        type: "video",
-        maxResults: "10",
-      },
-    };
-
-    const { items } = await this.cache.wrap(
-      async () => this.got("search", params).json() as Promise<SearchResponse>,
-      params,
-      {
-        expiresIn: ONE_HOUR_IN_SECONDS,
-      },
-    );
-
-    const ids = items.map((item) => item.id.videoId).filter(Boolean);
+    const ids = await this.searchVideoIDs(query);
 
     if (ids.length === 0) {
       return [];
@@ -134,6 +128,60 @@ export default class {
     return firstVideo
       ? this.getMetadataFromVideo({ video: firstVideo, shouldSplitChapters })
       : [];
+  }
+
+  async findAudioFallback(song: SongMetadata): Promise<SongMetadata | null> {
+    if (song.source !== MediaSource.Youtube || song.isLive) return null;
+    const query = buildAudioFallbackQuery(song);
+    if (!query) return null;
+    const originalId = getYouTubeID(song.url) ?? song.url;
+    const ids = (await this.searchVideoIDs(query, true)).filter(
+      (id) => id !== originalId,
+    );
+    if (!ids.length) return null;
+    const videos = await this.getVideosByID(ids, true);
+    const candidates = ids.flatMap((id) => {
+      const video = videos.find((item) => item.id === id);
+      if (
+        !video ||
+        video.status?.privacyStatus !== "public" ||
+        video.status.uploadStatus !== "processed" ||
+        video.status.embeddable !== true ||
+        video.snippet.liveBroadcastContent !== "none" ||
+        video.contentDetails.contentRating?.ytRating === "ytAgeRestricted" ||
+        video.contentDetails.regionRestriction
+      )
+        return [];
+      return this.getMetadataFromVideo({ video, shouldSplitChapters: false });
+    });
+    return rankAudioFallbackCandidates(song, candidates).at(0) ?? null;
+  }
+
+  private async searchVideoIDs(
+    query: string,
+    publicAudio = false,
+  ): Promise<string[]> {
+    const params = {
+      searchParams: {
+        part: "snippet",
+        q: query,
+        type: "video",
+        maxResults: "10",
+        ...(publicAudio
+          ? {
+              videoCategoryId: "10",
+              videoEmbeddable: "true",
+              safeSearch: "strict",
+            }
+          : {}),
+      },
+    };
+    const { items } = await this.cache.wrap(
+      () => this.got("search", params).json<SearchResponse>(),
+      params,
+      { expiresIn: ONE_HOUR_IN_SECONDS },
+    );
+    return items.map((item) => item.id.videoId).filter(Boolean);
   }
 
   async getVideo(
@@ -466,10 +514,13 @@ export default class {
 
   private async getVideosByID(
     videoIDs: string[],
+    includeStatus = false,
   ): Promise<VideoDetailsResponse[]> {
     const p = {
       searchParams: {
-        part: "id, snippet, contentDetails",
+        part: includeStatus
+          ? "id, snippet, contentDetails, status"
+          : "id, snippet, contentDetails",
         id: videoIDs.join(","),
       },
     };

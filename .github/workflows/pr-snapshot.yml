@@ -69,6 +69,7 @@ jobs:
           PLATFORM_PAIR: ${{ matrix.platform_pair }}
         run: |
           docker load --input "/tmp/image-${PLATFORM_PAIR}.tar"
+          docker run --rm --network none --entrypoint /usr/bin/node "$IMAGE" -e 'if (process.versions.node.split(".")[0] !== "26") process.exit(1); console.log(process.version)'
           docker run --rm --network none --entrypoint bun "$IMAGE" -e '
             const { OpusEncoder } = require("@discordjs/opus");
             const codec = new OpusEncoder(48000, 2);

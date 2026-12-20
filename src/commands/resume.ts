@@ -1,15 +1,23 @@
 import { SlashCommandBuilder } from "@discordjs/builders";
-import type { ChatInputCommandInteraction, GuildMember } from "discord.js";
+import {
+  type ChatInputCommandInteraction,
+  type GuildMember,
+  MessageFlags,
+} from "discord.js";
 import { inject, injectable } from "inversify";
 import type PlayerManager from "../managers/player.js";
+import type SessionPlayer from "../services/session-player.js";
 import { STATUS } from "../services/player.js";
 import { TYPES } from "../types.js";
-import { buildPlayingMessageEmbed } from "../utils/build-embed.js";
 import {
   getMemberVoiceChannel,
   getMostPopularVoiceChannel,
 } from "../utils/channels.js";
-import { getGuild, getGuildId } from "../utils/interaction.js";
+import {
+  getGuild,
+  getGuildId,
+  getGuildTextChannel,
+} from "../utils/interaction.js";
 import type Command from "./index.js";
 
 @injectable()
@@ -22,7 +30,11 @@ export default class implements Command {
 
   private readonly playerManager: PlayerManager;
 
-  constructor(@inject(TYPES.Managers.Player) playerManager: PlayerManager) {
+  constructor(
+    @inject(TYPES.Managers.Player) playerManager: PlayerManager,
+    @inject(TYPES.Services.SessionPlayer)
+    private readonly sessionPlayer: SessionPlayer,
+  ) {
     this.playerManager = playerManager;
   }
 
@@ -30,9 +42,6 @@ export default class implements Command {
     interaction: ChatInputCommandInteraction,
   ): Promise<void> {
     const player = this.playerManager.get(getGuildId(interaction));
-    const [targetVoiceChannel] =
-      getMemberVoiceChannel(interaction.member as GuildMember) ??
-      getMostPopularVoiceChannel(getGuild(interaction));
     if (player.status === STATUS.PLAYING) {
       throw new Error("already playing, give me a song name");
     }
@@ -44,14 +53,25 @@ export default class implements Command {
 
     // Defer before (re)connecting and starting playback, which can take longer
     // than Discord's 3s interaction ack window.
-    await interaction.deferReply();
+    const channel = getGuildTextChannel(interaction);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    await player.connect(targetVoiceChannel);
+    if (!player.voiceConnection) {
+      const [targetVoiceChannel] =
+        getMemberVoiceChannel(interaction.member as GuildMember) ??
+        getMostPopularVoiceChannel(getGuild(interaction));
+      await player.connect(targetVoiceChannel);
+    }
     await player.play();
 
+    if (!player.getCurrent()) {
+      throw new Error("no playable songs found");
+    }
+
+    const url = await this.sessionPlayer.ensureMessage(player, channel);
     await interaction.editReply({
-      content: "the paper lantern glows again",
-      embeds: [buildPlayingMessageEmbed(player)],
+      content: `The paper lantern glows again. [Go to player](${url})`,
+      allowedMentions: { parse: [] },
     });
   }
 }
