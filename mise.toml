@@ -10,11 +10,11 @@ pipx.uvx = true
 bun = "1.5.0"
 ffmpeg = "9"
 gh = "2"
-hk = "2.18.0"
+hk = "2.19.0"
 node = "26"
-pkl = "0.32"
+pkl = "0.33"
 usage = "latest"
-uv = "0.13"
+uv = "0.14"
 
 [env]
 PROJECT_ROOT = "{{config_root}}"
