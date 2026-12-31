@@ -39,6 +39,7 @@ export default class {
         this.historyStore && new ListeningSession(guildId, this.historyStore),
         this.config?.PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
         this.youtube?.findAudioFallback.bind(this.youtube),
+        this.config?.BOT_DEAFEN,
       );
 
       this.guildPlayers.set(guildId, player);

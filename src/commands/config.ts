@@ -6,7 +6,9 @@ import {
   PermissionFlagsBits,
 } from "discord.js";
 import { eq } from "drizzle-orm";
-import { injectable } from "inversify";
+import { inject, injectable } from "inversify";
+import type Config from "../services/config.js";
+import { TYPES } from "../types.js";
 import { db } from "../db/index.js";
 import { type Setting, setting } from "../db/schema.js";
 import {
@@ -57,6 +59,21 @@ export default class implements Command {
         ),
     );
 
+  constructor(
+    @inject(TYPES.Config)
+    private readonly botConfig: Pick<Config, "BOT_DEAFEN"> = {
+      BOT_DEAFEN: false,
+    },
+  ) {}
+
+  private voiceNotice(column: string): string {
+    return this.botConfig.BOT_DEAFEN &&
+      (column === "turnDownVolumeWhenPeopleSpeak" ||
+        column === "turnDownVolumeWhenPeopleSpeakTarget")
+      ? " (saved; automatic volume reduction is off while Mochi is deafened)"
+      : "";
+  }
+
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     // Ensure the guild's settings row exists before reading or updating it.
     await getGuildSettings(getGuildId(interaction));
@@ -99,7 +116,7 @@ export default class implements Command {
       .run();
 
     await interaction.reply({
-      content: `👍 **${definition.label}** is now **${formatSettingValue(definition, value)}**`,
+      content: `👍 **${definition.label}** is now **${formatSettingValue(definition, value)}**${this.voiceNotice(definition.column)}`,
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -122,7 +139,7 @@ export default class implements Command {
         .addFields(
           {
             name: "Current value",
-            value: `\`${formatSettingValue(definition, config[definition.column])}\``,
+            value: `\`${formatSettingValue(definition, config[definition.column])}\`${this.voiceNotice(definition.column)}`,
             inline: true,
           },
           {
@@ -148,7 +165,7 @@ export default class implements Command {
       .setDescription(
         CONFIG_SETTINGS.map(
           (definition) =>
-            `**${definition.label}** — \`${definition.key}\`\n${formatSettingValue(definition, config[definition.column])}`,
+            `**${definition.label}** — \`${definition.key}\`\n${formatSettingValue(definition, config[definition.column])}${this.voiceNotice(definition.column)}`,
         ).join("\n\n"),
       )
       .setFooter({

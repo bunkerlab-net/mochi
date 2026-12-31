@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import {
   ChannelType,
   MessageFlags,
@@ -11,6 +12,7 @@ import { inject, injectable } from "inversify";
 import { Routes } from "discord-api-types/v10";
 import { TYPES } from "../types.js";
 import PlayerManager from "../managers/player.js";
+import type Config from "./config.js";
 import type Player from "./player.js";
 import { STATUS } from "./player.js";
 import type { ListeningSessionRecord } from "./listening-session.js";
@@ -59,6 +61,10 @@ export default class SessionPlayer {
     private readonly playerManager: PlayerManager,
     @inject(TYPES.Services.SessionHistoryStore)
     private readonly store: SessionHistoryStore,
+    @inject(TYPES.Config)
+    private readonly config: Pick<Config, "SESSION_RECAP"> = {
+      SESSION_RECAP: false,
+    },
   ) {
     this.historyPublisher = new SessionHistoryPublisher(store);
   }
@@ -115,12 +121,17 @@ export default class SessionPlayer {
       }
 
       session = await this.capturedSession(player, captured.id);
+      if (!card && session.endedAt && !this.config.SESSION_RECAP) {
+        await this.store.markRecovered(session.id);
+        throw new Error("This listening session has ended.");
+      }
       if (!card) {
         card = await originalChannel.send(
           buildSessionMessage(
             session,
             session.endedAt ? undefined : player,
             defaultQueuePageSize,
+            this.config.SESSION_RECAP,
           ),
         );
         // Persist a late card on its captured record, never on a newer session.
@@ -155,7 +166,12 @@ export default class SessionPlayer {
       await this.historyPublisher.publish(
         originalChannel,
         bound,
-        buildSessionMessages(bound, player, defaultQueuePageSize).slice(1),
+        buildSessionMessages(
+          bound,
+          player,
+          defaultQueuePageSize,
+          this.config.SESSION_RECAP,
+        ).slice(1),
         { force: true },
       );
       player.refreshPlayingMessage();
@@ -230,6 +246,7 @@ export default class SessionPlayer {
           session,
           session.endedAt ? undefined : player,
           defaultQueuePageSize,
+          this.config.SESSION_RECAP,
         );
         // First prove the new message is editable without enabling its controls.
         await card.edit({
@@ -259,6 +276,7 @@ export default class SessionPlayer {
           rendered,
           rendered.endedAt ? undefined : player,
           defaultQueuePageSize,
+          this.config.SESSION_RECAP,
         );
         await card.edit({
           embeds: renderedPayload.embeds,
@@ -289,6 +307,7 @@ export default class SessionPlayer {
             rendered,
             rendered.endedAt ? undefined : player,
             defaultQueuePageSize,
+            this.config.SESSION_RECAP,
           ).slice(1),
           { force: true },
         );
@@ -317,11 +336,16 @@ export default class SessionPlayer {
     await Promise.all(
       interrupted.map(async (session) =>
         this.serialize(this.publications, session.guildId, async () => {
-          if (!session.channelId) {
-            return;
-          }
-
           try {
+            if (
+              !session.channelId ||
+              (!this.config.SESSION_RECAP && !session.messageId)
+            ) {
+              if (!this.config.SESSION_RECAP)
+                await this.store.markRecovered(session.id);
+              return;
+            }
+
             const channel = await client.channels.fetch(session.channelId);
             if (
               !channel?.isTextBased() ||
@@ -347,11 +371,22 @@ export default class SessionPlayer {
               }
             }
 
+            if (!card && !this.config.SESSION_RECAP) {
+              // No replacement recap after a restart when publication is disabled.
+              await this.store.markRecovered(session.id);
+              return;
+            }
+
             if (!card) {
               // A crash before publication or a deleted card must not leave saved
               // history without a reachable entry point after restart.
               const replacement = await channel.send(
-                buildSessionMessage(session),
+                buildSessionMessage(
+                  session,
+                  undefined,
+                  undefined,
+                  this.config.SESSION_RECAP,
+                ),
               );
               try {
                 await this.store.save({
@@ -381,6 +416,7 @@ export default class SessionPlayer {
   }
 
   public async handleButton(interaction: ButtonInteraction): Promise<void> {
+    const requestedAt = performance.now();
     if (!interaction.customId.startsWith(SESSION_BUTTON_PREFIX)) {
       return;
     }
@@ -397,7 +433,7 @@ export default class SessionPlayer {
         throw result.error;
       }
 
-      await this.handleAcknowledgedButton(interaction);
+      await this.handleAcknowledgedButton(interaction, requestedAt);
     };
 
     const action =
@@ -412,6 +448,7 @@ export default class SessionPlayer {
 
   private async handleAcknowledgedButton(
     interaction: ButtonInteraction,
+    requestedAt: number,
   ): Promise<void> {
     const parts = interaction.customId
       .slice(SESSION_BUTTON_PREFIX.length)
@@ -492,13 +529,14 @@ export default class SessionPlayer {
       return;
     }
 
-    await this.handleTransportButton(interaction, session, action);
+    await this.handleTransportButton(interaction, session, action, requestedAt);
   }
 
   private async handleTransportButton(
     interaction: ButtonInteraction,
     session: ListeningSessionRecord,
     action: string,
+    requestedAt: number,
   ): Promise<void> {
     const { guild } = interaction;
     const active = this.currentPlayer(session);
@@ -560,7 +598,7 @@ export default class SessionPlayer {
       return;
     }
 
-    await this.applyAction(active, action);
+    await this.applyAction(active, action, requestedAt);
     active.refreshPlayingMessage();
     await active.listeningSession?.flush();
     // The shared card shows the result. Keep failures private, but leave no
@@ -663,6 +701,7 @@ export default class SessionPlayer {
         restored ?? captured,
         current?.id === captured.id ? player : undefined,
         queuePageSize,
+        this.config.SESSION_RECAP,
       );
       await retained
         .edit({
@@ -797,6 +836,7 @@ export default class SessionPlayer {
       session,
       player,
       queuePageSize,
+      this.config.SESSION_RECAP,
     );
     if (!first) return;
     await card.edit({
@@ -887,7 +927,11 @@ export default class SessionPlayer {
     }
   }
 
-  private async applyAction(player: Player, action: string): Promise<void> {
+  private async applyAction(
+    player: Player,
+    action: string,
+    requestedAt: number,
+  ): Promise<void> {
     if (action === "previous" && player.canGoBack()) {
       await player.back();
     } else if (action === "next" && player.canGoForward(1)) {
@@ -899,7 +943,7 @@ export default class SessionPlayer {
       player.status === STATUS.PAUSED &&
       player.getCurrent()
     ) {
-      await player.play();
+      await player.play({ resume: true, requestedAt });
     } else if (action === "stop") {
       player.stop();
     } else if (action === "shuffle") {

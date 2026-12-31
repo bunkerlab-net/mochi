@@ -31,7 +31,7 @@ export default class implements Command {
     const usage = [
       "**Listening sessions**",
       "Add music with `/play` or find the shared player with `/now-playing`.",
-      "After playback ends, the recap keeps the tracks that played. Select **View full history** for the complete list.",
+      "Listening history stays in the local database. Public session recaps are disabled by default; the bot owner can opt in with `SESSION_RECAP=true`.",
       "",
       "**Favorites**",
       "Favorites save named searches or URLs for this server, not audio or entire queues.",

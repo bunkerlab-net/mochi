@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { SlashCommandBuilder } from "@discordjs/builders";
 import {
   type ChatInputCommandInteraction,
@@ -41,6 +42,7 @@ export default class implements Command {
   public async execute(
     interaction: ChatInputCommandInteraction,
   ): Promise<void> {
+    const requestedAt = performance.now();
     const player = this.playerManager.get(getGuildId(interaction));
     if (player.status === STATUS.PLAYING) {
       throw new Error("already playing, give me a song name");
@@ -62,7 +64,7 @@ export default class implements Command {
         getMostPopularVoiceChannel(getGuild(interaction));
       await player.connect(targetVoiceChannel);
     }
-    await player.play();
+    await player.play({ resume: true, requestedAt });
 
     if (!player.getCurrent()) {
       throw new Error("no playable songs found");

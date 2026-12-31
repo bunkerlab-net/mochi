@@ -47,3 +47,9 @@ test("derives CACHE_DIR from DATA_DIR", () => {
   expect(config.CACHE_DIR.endsWith("/cache")).toBe(true);
   expect(config.CACHE_DIR.startsWith(config.DATA_DIR)).toBe(true);
 });
+
+test("deafening and public recaps are opt-in", () => {
+  const config = new Config();
+  expect(config.BOT_DEAFEN).toBe(false);
+  expect(config.SESSION_RECAP).toBe(false);
+});

@@ -10,10 +10,17 @@ import type { ListeningSessionRecord } from "../../src/services/listening-sessio
 import {
   buildHistoryMessages,
   buildQueueMessage,
-  buildSessionMessage,
-  buildSessionMessages,
+  buildSessionMessage as renderSessionMessage,
+  buildSessionMessages as renderSessionMessages,
   type SessionMessagePayload,
 } from "../../src/utils/build-session-message.js";
+const buildSessionMessage = (
+  ...[session, player, pageSize]: Parameters<typeof renderSessionMessage>
+) => renderSessionMessage(session, player, pageSize, true);
+const buildSessionMessages = (
+  ...[session, player, pageSize]: Parameters<typeof renderSessionMessages>
+) => renderSessionMessages(session, player, pageSize, true);
+
 import { buildQueueEmbed } from "../../src/utils/build-embed.js";
 import getProgressBar from "../../src/utils/get-progress-bar.js";
 
@@ -582,4 +589,33 @@ describe("complete public listening history", () => {
       "No tracks played.",
     );
   });
+});
+
+it("disables public recaps by default without removing stored history", () => {
+  const session = makeSession([makeTrack("https://example.com/a")]);
+  session.endedAt = new Date();
+  const messages = renderSessionMessages(session);
+  expect(messages).toHaveLength(1);
+  expect(messages[0].embeds[0].data.description).toBe("Session ended.");
+  expect(messages[0].components).toEqual([]);
+  expect(buildHistoryMessages(session)[0].embeds[0].data.description).toContain(
+    "Played",
+  );
+  expect(session.entries).toHaveLength(1);
+});
+
+it("keeps verification instructions within the bounded fallback of a long queue", () => {
+  const tracks = Array.from({ length: 100 }, (_, index) =>
+    makeTrack(`https://example.com/${index}`),
+  );
+  const session = makeSession(tracks);
+  const player = makePlayer(tracks, {
+    status: STATUS.PAUSED,
+    playbackNotice: "YouTube requires verification. Try /resume.",
+  });
+  const messages = renderSessionMessages(session, player, 100);
+  expect(messages[0].embeds[0].data.description).toContain(
+    "YouTube requires verification",
+  );
+  expectBoundedMessages(messages);
 });

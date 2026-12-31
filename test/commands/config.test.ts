@@ -137,3 +137,24 @@ test("throws on an unknown subcommand", async () => {
   const { promise } = run({ subcommand: "bogus" });
   await expect(promise).rejects.toThrow("unknown subcommand");
 });
+
+test("deafened bot reports saved speech reduction values without overwriting them", async () => {
+  const cmd = new ConfigCmd({ BOT_DEAFEN: true });
+  const set = fakeInteraction({
+    subcommand: "set",
+    strings: { key: "reduce-vol-when-voice", value: "true" },
+  });
+  await cmd.execute(set.interaction);
+  expect(row()?.turnDownVolumeWhenPeopleSpeak).toBe(true);
+  expect(JSON.stringify(set.replyPayloads)).toContain(
+    "off while Mochi is deafened",
+  );
+  settingsRow.turnDownVolumeWhenPeopleSpeak = true;
+  for (const strings of [{ key: "reduce-vol-when-voice" }, {}]) {
+    const get = fakeInteraction({ subcommand: "get", strings });
+    await cmd.execute(get.interaction);
+    expect(JSON.stringify(get.replyPayloads)).toContain(
+      "off while Mochi is deafened",
+    );
+  }
+});

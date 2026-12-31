@@ -1,7 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { runMigrations } from "../../src/db/index.js";
 import { loadPlayerState } from "../../src/utils/player-state.js";
-import { YtDlpMediaUnavailableError } from "../../src/utils/yt-dlp.js";
+import { performance } from "node:perf_hooks";
+import {
+  YouTubeVerificationError,
+  YtDlpMediaUnavailableError,
+} from "../../src/utils/yt-dlp.js";
 import type { SongMetadata } from "../../src/services/player.js";
 
 // ---------------------------------------------------------------------------
@@ -104,7 +108,10 @@ const makeAudioResource = (
 mock.module("@discordjs/voice", () => ({
   createAudioPlayer: () => makeAudioPlayer(),
   createAudioResource: makeAudioResource,
-  joinVoiceChannel: () => makeVoiceConnection(),
+  joinVoiceChannel: (options: { selfDeaf: boolean }) => {
+    lastSelfDeaf = options.selfDeaf;
+    return makeVoiceConnection();
+  },
   entersState: () => entersStateImpl(),
   StreamType: { WebmOpus: "webm/opus" },
   AudioPlayerStatus: { Idle: "idle", Playing: "playing" },
@@ -118,6 +125,7 @@ mock.module("@discordjs/voice", () => ({
 }));
 
 let joinStatus = "ready";
+let lastSelfDeaf: boolean | undefined;
 const speakingHandlers: Record<string, (userId: string) => void> = {};
 
 const makeVoiceConnection = () => ({
@@ -172,6 +180,7 @@ const makePlayer = (
   guildId = "guild-1",
   session?: InstanceType<typeof ListeningSession>,
   findAudioFallback?: (song: SongMetadata) => Promise<SongMetadata | null>,
+  selfDeaf = false,
 ) => {
   const player = new Player(
     fileCache as never,
@@ -181,6 +190,7 @@ const makePlayer = (
     session,
     undefined,
     findAudioFallback,
+    selfDeaf,
   ) as AnyPlayer;
   active = player;
   return player;
@@ -222,6 +232,8 @@ beforeEach(() => {
   entersStateImpl = async () => {};
   joinStatus = "ready";
   lastInlineVolume = undefined;
+  lastSelfDeaf = undefined;
+  for (const key of Object.keys(speakingHandlers)) delete speakingHandlers[key];
 });
 
 afterEach(() => {
@@ -591,6 +603,8 @@ test("forward: starts a fresh stream when the next entry shares a URL", async ()
   await player.play();
   player.pause();
   lastInlineVolume = undefined;
+  lastSelfDeaf = undefined;
+  for (const key of Object.keys(speakingHandlers)) delete speakingHandlers[key];
   await player.forward(1);
   expect(player.getCurrent()?.title).toBe("ch2");
   expect(player.status).toBe(STATUS.PLAYING);
@@ -1296,4 +1310,550 @@ test("numbered queue identities distinguish consecutive requests for the same tr
   player.manualForward(1);
   expect(player.getCurrent()).toBe(item);
   expect(player.getCurrentQueueEntryId()).not.toBe(originalVersion);
+});
+
+test.each([false, true])(
+  "voice deafening %s respects the saved volume setting",
+  async (selfDeaf) => {
+    settings.turnDownVolumeWhenPeopleSpeak = true;
+    const player = makePlayer("deafen", undefined, undefined, selfDeaf);
+    await player.connect(channel());
+    expect(lastSelfDeaf).toBe(selfDeaf);
+    player.registerVoiceActivityListener(settings as never);
+    expect(Boolean(speakingHandlers["start"])).toBe(!selfDeaf);
+    player.add(song());
+    await player.play();
+    expect(lastInlineVolume).toBe(!selfDeaf);
+    expect(settings.turnDownVolumeWhenPeopleSpeak).toBe(true);
+    player.setVolume(57);
+    await player.seek(0);
+    expect(lastInlineVolume).toBe(true);
+  },
+);
+
+test("join preparation shares an in-flight rejection and waits for a new explicit resume", async () => {
+  const player = makePlayer();
+  const first = song({ url: "first" });
+  const next = song({ url: "next" });
+  player.add(first);
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof mediaSource>();
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const resolve = mock(async () => {
+    started.resolve();
+    return pending.promise;
+  });
+  mediaResolvers.getYouTubeMediaSource = resolve;
+  try {
+    player.prepareAudio({ ...first });
+    await started.promise;
+    const play = player.play();
+    pending.reject(new YouTubeVerificationError());
+    await expect(play).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(player.getQueue()).toEqual([next]);
+    expect(player.getCurrent()).toBe(first);
+    expect(player.getPosition()).toBe(0);
+    expect(player.status).toBe(STATUS.PAUSED);
+    expect(player.playbackNotice).toContain("YouTube requires verification");
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const retry = mock(async () => mediaSource);
+    mediaResolvers.getYouTubeMediaSource = retry;
+    await player.play({ resume: true });
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(player.playbackNotice).toBeUndefined();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test.each([false, true])(
+  "concurrent resume requests share an extraction (success %s)",
+  async (success) => {
+    const player = makePlayer();
+    player.add(song());
+    player.voiceConnection = makeVoiceConnection() as never;
+    const original = mediaResolvers.getYouTubeMediaSource;
+    const begun = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<typeof mediaSource>();
+    try {
+      mediaResolvers.getYouTubeMediaSource = async () => {
+        throw new YouTubeVerificationError();
+      };
+      await expect(player.play()).rejects.toBeInstanceOf(
+        YouTubeVerificationError,
+      );
+      const resolve = mock(async () => {
+        begun.resolve();
+        return pending.promise;
+      });
+      mediaResolvers.getYouTubeMediaSource = resolve;
+      const a = player.play({ resume: true });
+      const b = player.play({ resume: true });
+      const results = Promise.allSettled([a, b]);
+      await begun.promise;
+      if (success) pending.resolve(mediaSource);
+      else pending.reject(new YouTubeVerificationError());
+      expect(
+        (await results).every(
+          (result) => result.status === (success ? "fulfilled" : "rejected"),
+        ),
+      ).toBe(true);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(player.status).toBe(success ? STATUS.PLAYING : STATUS.PAUSED);
+      if (!success) {
+        mediaResolvers.getYouTubeMediaSource = async () => mediaSource;
+        await player.play({ resume: true });
+        expect(player.status).toBe(STATUS.PLAYING);
+      }
+    } finally {
+      mediaResolvers.getYouTubeMediaSource = original;
+    }
+  },
+);
+
+test("natural completion keeps the challenged next track at zero without a duplicate extraction", async () => {
+  const player = makePlayer();
+  const first = song({ url: "first" });
+  const next = song({ url: "next" });
+  const later = song({ url: "later" });
+  player.add(first);
+  player.add(next);
+  player.add(later);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const reject = mock(async () => {
+    throw new YouTubeVerificationError();
+  });
+  const render = mock(async () => {});
+  player.setPlayingMessageUpdater(render);
+  try {
+    mediaResolvers.getYouTubeMediaSource = reject;
+    await player.prefetchNextSongIfDue();
+    await player.prefetchNextSongIfDue();
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(player.getCurrent()).toBe(next);
+    expect(player.getQueue()).toEqual([later]);
+    expect(player.getPosition()).toBe(0);
+    expect(player.status).toBe(STATUS.PAUSED);
+    expect(player.playbackNotice).toContain("try /resume");
+    expect(render).toHaveBeenCalled();
+    const resolve = mock(async () => mediaSource);
+    mediaResolvers.getYouTubeMediaSource = resolve;
+    await player.play({ resume: true });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(player.getCurrent()).toBe(next);
+    expect(player.getPosition()).toBe(0);
+    expect(player.status).toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("a resume acknowledged after the rejection cannot retry a challenge it predates", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const requestedAt = performance.now();
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const reject = mock(async () => {
+    throw new YouTubeVerificationError();
+  });
+  mediaResolvers.getYouTubeMediaSource = reject;
+  try {
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    await expect(
+      player.play({ resume: true, requestedAt }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(reject).toHaveBeenCalledTimes(1);
+    mediaResolvers.getYouTubeMediaSource = async () => mediaSource;
+    await player.play({ resume: true });
+    await player.play({ resume: true, requestedAt });
+    expect(player.status).toBe(STATUS.PLAYING);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("prefetched rejection survives reorder and is shared by separate chapters", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "first" }));
+  const chapter = song({ url: "chapter" });
+  player.add(chapter);
+  player.add({ ...chapter, offset: 200, title: "chapter 2" });
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const rejected = mock(async () => {
+    throw new YouTubeVerificationError();
+  });
+  try {
+    mediaResolvers.getYouTubeMediaSource = rejected;
+    await player.prefetchNextSongIfDue();
+    player.add(song({ url: "inserted" }), { immediate: true });
+    mediaResolvers.getYouTubeMediaSource = async () => mediaSource;
+    await player.forward(1);
+    await player.seek(160);
+    mediaResolvers.getYouTubeMediaSource = rejected;
+    await player.prefetchNextSongIfDue();
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getCurrent()).toBe(chapter);
+    expect(rejected).toHaveBeenCalledTimes(1);
+    await expect(player.forward(1, { automatic: true })).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    expect(player.getCurrent()?.offset).toBe(200);
+    expect(rejected).toHaveBeenCalledTimes(1);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("a fresh resume that gets an unavailable response still skips unavailable chapters", async () => {
+  const player = makePlayer();
+  const first = song({ url: "same" });
+  player.add(first);
+  player.add({ ...first, offset: 200 });
+  const later = song({ url: "later" });
+  player.add(later);
+  player.voiceConnection = makeVoiceConnection() as never;
+  const original = mediaResolvers.getYouTubeMediaSource;
+  try {
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      throw new YouTubeVerificationError();
+    };
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    mediaResolvers.getYouTubeMediaSource = (async (id: string) => {
+      if (id === first.url)
+        throw new YtDlpMediaUnavailableError(
+          "Video unavailable",
+          "unavailable",
+        );
+      return mediaSource;
+    }) as typeof original;
+    await player.play({ resume: true });
+    expect(player.getCurrent()).toBe(later);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(player.playbackNotice).toBeUndefined();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("a verified retry of a rejected public fallback preserves the original queue entry until success", async () => {
+  const first = song({ url: "restricted" });
+  const fallback = song({ url: "alternate" });
+  const player = makePlayer("fallback", undefined, async () => fallback);
+  player.add(first);
+  player.voiceConnection = makeVoiceConnection() as never;
+  const original = mediaResolvers.getYouTubeMediaSource;
+  let challenged = true;
+  const resolver = mock(
+    async (url: string, options?: { useCookies?: boolean }) => {
+      if (url === first.url)
+        throw new YtDlpMediaUnavailableError("Age check", "age-restricted");
+      expect(options).toEqual({ useCookies: false });
+      if (challenged) throw new YouTubeVerificationError();
+      return mediaSource;
+    },
+  );
+  mediaResolvers.getYouTubeMediaSource = resolver as typeof original;
+  try {
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    expect(player.getCurrent()).toBe(first);
+    expect(resolver).toHaveBeenCalledTimes(2);
+    challenged = false;
+    await player.play({ resume: true });
+    expect(player.getCurrent()?.url).toBe(fallback.url);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(resolver).toHaveBeenCalledTimes(4);
+    expect(player.playbackNotice).toBeUndefined();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("loop completion pauses at zero on verification, whereas a manual seek retains position", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(20);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  try {
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      throw new YouTubeVerificationError();
+    };
+    await expect(player.seek(0)).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    expect(player.getPosition()).toBe(20);
+    mediaResolvers.getYouTubeMediaSource = async () => mediaSource;
+    await player.play({ resume: true });
+    expect(player.getPosition()).toBe(20);
+    player.loopCurrentSong = true;
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      throw new YouTubeVerificationError();
+    };
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getPosition()).toBe(0);
+    expect(player.status).toBe(STATUS.PAUSED);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test.each([{ isLive: true }, { length: 0 }, { source: MediaSource.HLS }])(
+  "does not prefetch after indefinite media %o",
+  async (overrides) => {
+    const player = makePlayer();
+    player.add(song(overrides));
+    player.add(song({ url: "next" }));
+    const original = mediaResolvers.getYouTubeMediaSource;
+    const resolve = mock(async () => mediaSource);
+    mediaResolvers.getYouTubeMediaSource = resolve;
+    try {
+      await player.prefetchNextSongIfDue();
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      mediaResolvers.getYouTubeMediaSource = original;
+    }
+  },
+);
+
+test("a fresh successful resume retires older challenges, but not a challenge that arrives later", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "first" }));
+  const next = song({ url: "next" });
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const begun = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof mediaSource>();
+  try {
+    // While Next is being extracted, another item is inserted and rejected.
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      begun.resolve();
+      return pending.promise;
+    };
+    const preparation = player.prefetchNextSongIfDue();
+    await begun.promise;
+    player.add(song({ url: "inserted" }), { immediate: true });
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      throw new YouTubeVerificationError();
+    };
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    mediaResolvers.getYouTubeMediaSource = async () => mediaSource;
+    await player.play({ resume: true });
+    pending.reject(new YouTubeVerificationError());
+    await preparation;
+    const unexpected = mock(async () => mediaSource);
+    mediaResolvers.getYouTubeMediaSource = unexpected;
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getCurrent()).toBe(next);
+    expect(unexpected).not.toHaveBeenCalled();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("successful explicit extraction invalidates earlier rejected preparations", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "first" }));
+  const next = song({ url: "next" });
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  try {
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      throw new YouTubeVerificationError();
+    };
+    await player.prefetchNextSongIfDue();
+    player.add(song({ url: "inserted" }), { immediate: true });
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    const resolve = mock(async () => mediaSource);
+    mediaResolvers.getYouTubeMediaSource = resolve;
+    await player.play({ resume: true });
+    await player.seek(160);
+    await player.prefetchNextSongIfDue();
+    await player.onAudioPlayerIdle({}, { status: "idle" });
+    expect(player.getCurrent()).toBe(next);
+    expect(player.status).toBe(STATUS.PLAYING);
+    // One retry, one seek, one new prefetch; no redundant extraction at advance.
+    expect(resolve).toHaveBeenCalledTimes(3);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("a stale playback wait cannot consume the rejected preparation of a newer attempt", async () => {
+  const player = makePlayer();
+  const first = song({ url: "first" });
+  const next = song({ url: "next" });
+  player.add(first);
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const begun = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof mediaSource>();
+  try {
+    mediaResolvers.getYouTubeMediaSource = async () => {
+      begun.resolve();
+      return pending.promise;
+    };
+    const preparation = player.prefetchNextSongIfDue();
+    await begun.promise;
+    const advance = player.onAudioPlayerIdle({}, { status: "idle" });
+    await new Promise<void>((done) => setImmediate(done));
+    expect(player.getCurrent()).toBe(next);
+    mediaResolvers.getYouTubeMediaSource = async () => mediaSource;
+    await player.back();
+    pending.reject(new YouTubeVerificationError());
+    await preparation;
+    await advance;
+    expect(player.getCurrent()).toBe(first);
+    const unexpected = mock(async () => mediaSource);
+    mediaResolvers.getYouTubeMediaSource = unexpected;
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getCurrent()).toBe(next);
+    expect(unexpected).not.toHaveBeenCalled();
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
+});
+
+test("a cached seek or unpause does not retire a verification rejection for the next track", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "first" }));
+  const next = song({ url: "next" });
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const oldCache = fileCache.getEntryFor;
+  try {
+    const reject = mock(async () => {
+      throw new YouTubeVerificationError();
+    });
+    mediaResolvers.getYouTubeMediaSource = reject;
+    await player.prefetchNextSongIfDue();
+    player.pause();
+    await player.play({ resume: true });
+    fileCache.getEntryFor = async () => ({
+      path: "/cached/track.webm",
+      generation: "cached",
+    });
+    await player.seek(180);
+    fileCache.getEntryFor = oldCache;
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(player.getCurrent()).toBe(next);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+    fileCache.getEntryFor = oldCache;
+  }
+});
+
+test("a corrupt cached next track does not trigger a duplicate verification request", async () => {
+  const player = makePlayer();
+  player.add(song({ url: "first" }));
+  const next = song({ url: "next" });
+  player.add(next);
+  player.voiceConnection = makeVoiceConnection() as never;
+  await player.seek(160);
+  const original = mediaResolvers.getYouTubeMediaSource;
+  const oldCache = fileCache.getEntryFor;
+  const oldInvalidate = fileCache.invalidate;
+  try {
+    const reject = mock(async () => {
+      throw new YouTubeVerificationError();
+    });
+    mediaResolvers.getYouTubeMediaSource = reject;
+    await player.prefetchNextSongIfDue();
+    fileCache.getEntryFor = async () => ({
+      path: "/cached/corrupt.webm",
+      generation: "corrupt",
+    });
+    const invalidate = mock(async () => true);
+    fileCache.invalidate = invalidate;
+    player.createReadStream = mock(async () => {
+      throw new Error("corrupt audio");
+    });
+    await expect(
+      player.onAudioPlayerIdle({}, { status: "idle" }),
+    ).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(player.getCurrent()).toBe(next);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+    fileCache.getEntryFor = oldCache;
+    fileCache.invalidate = oldInvalidate;
+  }
+});
+
+test("an expired challenge is refreshed and its next rejection gets a new expiry", async () => {
+  const player = makePlayer();
+  player.add(song());
+  player.voiceConnection = makeVoiceConnection() as never;
+  const original = mediaResolvers.getYouTubeMediaSource;
+  try {
+    const reject = mock(async () => {
+      throw new YouTubeVerificationError();
+    });
+    mediaResolvers.getYouTubeMediaSource = reject;
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    const preparations = player.prefetched as Map<
+      string,
+      { expiresAt: number }
+    >;
+    const first = [...preparations.values()][0]!;
+    first.expiresAt = Date.now() - 1;
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    expect(reject).toHaveBeenCalledTimes(2);
+    const renewed = [...preparations.values()][0]!;
+    expect(renewed.expiresAt).toBeGreaterThan(Date.now());
+    await expect(player.play()).rejects.toBeInstanceOf(
+      YouTubeVerificationError,
+    );
+    expect(reject).toHaveBeenCalledTimes(2);
+  } finally {
+    mediaResolvers.getYouTubeMediaSource = original;
+  }
 });

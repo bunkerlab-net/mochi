@@ -626,3 +626,53 @@ test("YouTube authentication uses a private disposable copy and omits it for pub
     else process.env[key] = previous;
   }
 });
+
+test.each(["you're", "you’re", "you are"])(
+  "verification is typed and does not repeat the format probe (%s)",
+  async (wording) => {
+    const extract = mock(async () => {
+      throw execaError({
+        stderr: `ERROR: [youtube] abcdefghijk: Sign in to confirm ${wording} not a bot. Use --cookies. Requested format is not available`,
+      });
+    });
+    execaHandler = extract;
+    const error = await ytdlp
+      .getYouTubeMediaSource("abcdefghijk")
+      .catch((error) => error);
+    expect(error).toBeInstanceOf(ytdlp.YouTubeVerificationError);
+    expect(error.message).toContain("try /resume");
+    expect(error.message).not.toContain("--cookies");
+    expect(error.message).not.toContain("abcdefghijk");
+    expect(extract).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("authenticated verification retains its safe type and never retries without cookies", async () => {
+  const key = "YT_DLP_COOKIES_PATH";
+  const previous = process.env[key];
+  const source = path.join(root, "verification-fixture.txt");
+  writeFileSync(source, "auth-fixture");
+  process.env[key] = source;
+  let tempFile: string | undefined;
+  const extract = mock(async (_file: string, args: string[]) => {
+    expect(args).toContain("--cookies");
+    tempFile = args[args.indexOf("--cookies") + 1];
+    throw execaError({
+      stderr: `Sign in to confirm you’re not a bot. sensitive diagnostic: ${tempFile}`,
+    });
+  });
+  execaHandler = extract;
+  try {
+    const error = await ytdlp
+      .getYouTubeMediaSource("abcdefghijk")
+      .catch((error) => error);
+    expect(error).toBeInstanceOf(ytdlp.YouTubeVerificationError);
+    expect(error.message).not.toContain(tempFile!);
+    expect(extract).toHaveBeenCalledTimes(1);
+    expect(existsSync(tempFile!)).toBe(false);
+    expect(readFileSync(source, "utf8")).toBe("auth-fixture");
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+});

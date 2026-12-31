@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Avoid repeated rejected YouTube extractions during voice join and next-track preparation. Keep a track paused if YouTube requires verification; try `/resume` when access returns.
+- Add `BOT_DEAFEN=true` to join deafened and skip speech detection and automatic volume reduction, without changing saved server settings.
+- Disable public session recaps by default, including after restart. Listening history remains in SQLite; opt in with `SESSION_RECAP=true`.
+- Update stable dependencies and development tooling, including patched transitive versions of tar and esbuild.
+
 ## [3.3.0] - 2026-12-20
 
 - Add a `/playnow` command that jumps a song to the front of the queue and starts it immediately, skipping the current track. It takes the same query (with autocomplete) and optional `shuffle`/`split` options as `/play`; on an empty or idle queue it simply starts the requested song instead of skipping past it.

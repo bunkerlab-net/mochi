@@ -106,7 +106,8 @@ const buildBoundedQueueEmbed = (
   const current = player.getCurrent();
   const offset = (page - 1) * pageSize;
   const lines = current ? [`**Now playing:** ${trackLink(current, 80)}`] : [];
-  let length = lines[0]?.length ?? 0;
+  if (player.playbackNotice) lines.push(player.playbackNotice);
+  let length = lines.join("\n").length;
   for (const [index, song] of player
     .getQueue()
     .slice(offset, offset + pageSize)
@@ -234,6 +235,7 @@ export const buildSessionMessages = (
   session: ListeningSessionRecord,
   player?: Player,
   queuePageSize = 10,
+  showRecap = false,
 ): SessionMessagePayload[] => {
   const active = !session.endedAt && player !== undefined;
   const current = active ? player.getCurrent() : null;
@@ -279,6 +281,17 @@ export const buildSessionMessages = (
     return [message(embed, components)];
   }
 
+  if (!showRecap) {
+    const ended = new EmbedBuilder()
+      .setColor(0x365c65)
+      .setDescription(
+        session.endedAt
+          ? "Session ended."
+          : "Queue complete. Add a song to keep listening.",
+      );
+    return [message(ended, [])];
+  }
+
   const recap = historyEmbed("Session recap").setDescription(
     recapDescription(session),
   );
@@ -289,9 +302,10 @@ export const buildSessionMessage = (
   session: ListeningSessionRecord,
   player?: Player,
   queuePageSize = 10,
+  showRecap = false,
 ): SessionMessagePayload =>
-  buildSessionMessages(session, player, queuePageSize)[0] ??
-  message(historyEmbed("Session recap"), []);
+  buildSessionMessages(session, player, queuePageSize, showRecap)[0] ??
+  message(new EmbedBuilder().setDescription("Session ended."), []);
 
 const pagination = (
   session: ListeningSessionRecord,
