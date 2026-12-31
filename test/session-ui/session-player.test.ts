@@ -7,10 +7,17 @@ import {
   buildHistoryMessages,
   buildMoreMessage,
   buildQueueMessage,
-  buildSessionMessage,
-  buildSessionMessages,
+  buildSessionMessage as renderSessionMessage,
+  buildSessionMessages as renderSessionMessages,
   sessionButtonId,
 } from "../../src/utils/build-session-message.js";
+const buildSessionMessage = (
+  ...[session, player, pageSize]: Parameters<typeof renderSessionMessage>
+) => renderSessionMessage(session, player, pageSize, true);
+const buildSessionMessages = (
+  ...[session, player, pageSize]: Parameters<typeof renderSessionMessages>
+) => renderSessionMessages(session, player, pageSize, true);
+
 import { buildQueueEmbed } from "../../src/utils/build-embed.js";
 
 const permission = vi.fn();
@@ -53,7 +60,7 @@ const record = (): ListeningSessionRecord => ({
   ],
 });
 
-const fixture = () => {
+const fixture = (recap = true) => {
   const state = {
     record: record(),
     updater: undefined as undefined | (() => Promise<void>),
@@ -141,7 +148,9 @@ const fixture = () => {
     saveHistoryMessage: vi.fn().mockResolvedValue(undefined),
     deleteHistoryMessage: vi.fn().mockResolvedValue(undefined),
   };
-  const service = new SessionPlayer(manager as never, store as never);
+  const service = new SessionPlayer(manager as never, store as never, {
+    SESSION_RECAP: recap,
+  });
   Object.assign(service, { authorize: permission, getSettings: guildSettings });
   const interaction = (action: string, page = 0) => ({
     customId: sessionButtonId(id, action, page),
@@ -1449,7 +1458,11 @@ describe("session buttons and durable history", () => {
       await f.service.recover(f.channel.client as never);
       expect(pending).toBe(true);
       expect(f.store.markRecovered).not.toHaveBeenCalled();
-      const restarted = new SessionPlayer(f.manager as never, f.store as never);
+      const restarted = new SessionPlayer(
+        f.manager as never,
+        f.store as never,
+        { SESSION_RECAP: true },
+      );
       await restarted.prepareRecovery();
       await restarted.recover(f.channel.client as never);
       expect(f.channel.send).toHaveBeenCalledTimes(2);
@@ -1476,7 +1489,9 @@ describe("session buttons and durable history", () => {
     f.store.interruptOpenSessions.mockResolvedValue([old]);
     await f.service.prepareRecovery();
     expect(f.channel.send).not.toHaveBeenCalled();
-    const restarted = new SessionPlayer(f.manager as never, f.store as never);
+    const restarted = new SessionPlayer(f.manager as never, f.store as never, {
+      SESSION_RECAP: true,
+    });
     await restarted.prepareRecovery();
     await restarted.recover(f.channel.client as never);
     expect(f.store.interruptOpenSessions).toHaveBeenCalledTimes(2);
@@ -1509,7 +1524,11 @@ describe("session buttons and durable history", () => {
       expect(f.records.get(id)!.messageId).toBe("message");
       expect(f.card.delete).not.toHaveBeenCalled();
       expect(pending).toBe(true);
-      const restarted = new SessionPlayer(f.manager as never, f.store as never);
+      const restarted = new SessionPlayer(
+        f.manager as never,
+        f.store as never,
+        { SESSION_RECAP: true },
+      );
       await restarted.prepareRecovery();
       await restarted.recover(f.channel.client as never);
       expect(f.channel.send).toHaveBeenCalledOnce();
@@ -1685,4 +1704,60 @@ describe("session failure paths", () => {
       ),
     ).rejects.toThrow("fetch denied");
   });
+});
+
+describe("public recaps disabled", () => {
+  it("keeps the live controls and only edits the existing card when the queue or session ends", async () => {
+    const f = fixture(false);
+    await f.service.ensureMessage(f.player as never, f.channel as never);
+    expect(f.channel.send).toHaveBeenCalledTimes(1);
+    expect(f.channel.send.mock.calls[0][0].components.length).toBeGreaterThan(
+      0,
+    );
+    f.player.getCurrent.mockReturnValue(null as never);
+    await f.state.updater!();
+    expect(f.card.edit.mock.lastCall?.[0].embeds[0].data.description).toBe(
+      "Queue complete. Add a song to keep listening.",
+    );
+    f.state.record.endedAt = new Date();
+    await f.state.updater!();
+    expect(f.card.edit.mock.lastCall?.[0].embeds[0].data.description).toBe(
+      "Session ended.",
+    );
+    expect(f.card.edit.mock.lastCall?.[0].components).toEqual([]);
+    expect(f.channel.send).toHaveBeenCalledTimes(1);
+    expect(f.store.markRecovered).toHaveBeenCalledWith(id);
+    expect(f.state.record.entries).toHaveLength(1);
+  });
+
+  it.each([null, "missing", "message"])(
+    "does not post any recap on restart (card %s)",
+    async (messageId) => {
+      const f = fixture(false);
+      const old = {
+        ...record(),
+        channelId: "channel",
+        messageId,
+        endedAt: new Date(),
+        endReason: "interrupted",
+      };
+      f.records.set(id, old as ListeningSessionRecord);
+      f.store.interruptOpenSessions.mockResolvedValue([old]);
+      if (messageId === "missing")
+        f.channel.messages.fetch.mockRejectedValue({ code: 10008 });
+      await f.service.prepareRecovery();
+      await f.service.recover(f.channel.client as never);
+      expect(f.channel.send).not.toHaveBeenCalled();
+      expect(f.store.markRecovered).toHaveBeenCalledWith(id);
+      expect(f.records.get(id)?.entries).toHaveLength(1);
+      if (messageId === "message") {
+        expect(f.card.edit.mock.lastCall?.[0].embeds[0].data.description).toBe(
+          "Session ended.",
+        );
+        expect(f.card.edit.mock.lastCall?.[0].components).toEqual([]);
+      } else {
+        expect(f.card.edit).not.toHaveBeenCalled();
+      }
+    },
+  );
 });

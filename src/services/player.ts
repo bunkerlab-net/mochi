@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -36,6 +37,7 @@ import {
   getSoundCloudMediaSource,
   getYouTubeMediaSource,
   type YtDlpMediaSource,
+  YouTubeVerificationError,
   YtDlpMediaUnavailableError,
 } from "../utils/yt-dlp.js";
 import type Autoplay from "./autoplay.js";
@@ -125,6 +127,24 @@ type MediaSourceResolvers = {
   getSoundCloudMediaSource: typeof getSoundCloudMediaSource;
 };
 
+const PREFETCH_MAX_AGE_MS = 10 * 60_000;
+type Verification = {
+  challenge: YouTubeVerificationError;
+  generation: number;
+  receivedAt: number;
+};
+type PreparedMedia = YtDlpMediaSource | Verification | null;
+type Preparation = {
+  expiresAt: number;
+  promise: Promise<PreparedMedia>;
+  result?: PreparedMedia;
+  fromJoin: boolean;
+};
+// Chapters share extractor metadata, not the chapter-specific audio cache.
+// Public fallbacks must never reuse authenticated extraction results.
+const preparationKey = (song: QueuedSong) =>
+  `${song.source}:${song.publicFallback ? "public" : "default"}:${song.url}`;
+
 export default class {
   public voiceConnection: VoiceConnection | null = null;
   public status = STATUS.PAUSED;
@@ -161,10 +181,19 @@ export default class {
   private playbackGeneration = 0;
   private queueEntryVersion = 0;
   private connectionGeneration = 0;
-  private prefetched?: {
+  private preparingJoin = false;
+  private readonly prefetched = new Map<string, Preparation>();
+  private verificationGeneration = 0;
+  private verificationFailure?: {
     song: QueuedSong;
-    expiresAt: number;
-    result?: YtDlpMediaSource;
+    entry: number;
+    message: string;
+    restartFresh: boolean;
+  };
+  private resumeAttempt?: {
+    generation: number;
+    entry: number;
+    promise: Promise<void>;
   };
   private pendingConnection:
     { channelId: string; promise: Promise<void> } | undefined;
@@ -192,6 +221,7 @@ export default class {
     private readonly findAudioFallback?: (
       song: SongMetadata,
     ) => Promise<SongMetadata | null>,
+    private readonly selfDeaf = false,
   ) {
     this.fileCache = fileCache;
     this.guildId = guildId;
@@ -233,7 +263,7 @@ export default class {
       const voiceConnection = joinVoiceChannel({
         channelId: channel.id,
         guildId: channel.guild.id,
-        selfDeaf: false,
+        selfDeaf: this.selfDeaf,
         adapterCreator: channel.guild
           .voiceAdapterCreator as DiscordGatewayAdapterCreator,
       });
@@ -339,7 +369,8 @@ export default class {
     this.playbackGeneration++;
     this.connectionGeneration++;
     this.pendingConnection = undefined;
-    delete this.prefetched;
+    this.preparingJoin = false;
+    this.prefetched.clear();
     if (this.voiceConnection) {
       if (this.status === STATUS.PLAYING) {
         this.pause();
@@ -420,12 +451,25 @@ export default class {
     positionSeconds: number,
     { preservePausedState = false } = {},
   ): Promise<void> {
+    return this.seekWithGeneration(
+      positionSeconds,
+      preservePausedState,
+      ++this.playbackGeneration,
+    );
+  }
+
+  private async seekWithGeneration(
+    positionSeconds: number,
+    preservePausedState: boolean,
+    generation: number,
+    requestedAt?: number,
+  ): Promise<void> {
+    const entry = this.queueEntryVersion;
     const stayPaused = preservePausedState && this.status === STATUS.PAUSED;
-    const generation = ++this.playbackGeneration;
     this.status = STATUS.PAUSED;
 
     const voiceConnection = await this.awaitPlaybackConnection(generation);
-    if (!voiceConnection) {
+    if (!voiceConnection || this.queueEntryVersion !== entry) {
       return;
     }
 
@@ -441,8 +485,25 @@ export default class {
 
     const { seek, to } = this.trackBounds(currentSong, positionSeconds);
     const owns = () =>
-      this.ownsPlayback(generation, voiceConnection, currentSong);
-    const stream = await this.getStream(currentSong, { seek, to }, owns);
+      this.ownsPlayback(generation, voiceConnection, currentSong, entry);
+    let stream: Readable | null;
+    try {
+      stream = await this.getStream(
+        currentSong,
+        { seek, to },
+        owns,
+        requestedAt,
+      );
+    } catch (error) {
+      if (!owns()) return;
+      if (error instanceof YouTubeVerificationError) {
+        this.pauseForVerification(currentSong, error);
+      } else {
+        delete this.verificationFailure;
+        this.refreshPlayingMessage();
+      }
+      throw error;
+    }
     if (!stream) {
       return;
     }
@@ -461,6 +522,7 @@ export default class {
     this.attachListeners();
     this.playAudioPlayerResource(this.createAudioStream(stream, inlineVolume));
     this.positionInSeconds = positionSeconds;
+    delete this.verificationFailure;
     if (stayPaused) {
       this.audioPlayer.pause(true);
       this.stopTrackingPosition();
@@ -487,10 +549,55 @@ export default class {
     return this.positionInSeconds;
   }
 
-  async play(): Promise<void> {
+  get playbackNotice(): string | undefined {
+    const notice = this.verificationFailure;
+    return notice &&
+      this.status === STATUS.PAUSED &&
+      notice.entry === this.queueEntryVersion &&
+      notice.song === this.getCurrent()
+      ? notice.message
+      : undefined;
+  }
+
+  async play({
+    resume = false,
+    requestedAt = performance.now(),
+  } = {}): Promise<void> {
+    if (resume && this.status === STATUS.PLAYING) return;
+    const pending = this.resumeAttempt;
+    if (
+      resume &&
+      pending?.generation === this.playbackGeneration &&
+      pending.entry === this.queueEntryVersion
+    )
+      return pending.promise;
     const generation = ++this.playbackGeneration;
+    const promise = this.playWithGeneration(
+      generation,
+      resume ? requestedAt : undefined,
+    );
+    if (resume)
+      this.resumeAttempt = {
+        generation,
+        entry: this.queueEntryVersion,
+        promise,
+      };
+    try {
+      await promise;
+    } finally {
+      if (this.resumeAttempt?.generation === generation)
+        delete this.resumeAttempt;
+      if (this.playbackGeneration === generation) this.refreshPlayingMessage();
+    }
+  }
+
+  private async playWithGeneration(
+    generation: number,
+    requestedAt?: number,
+  ): Promise<void> {
+    const entry = this.queueEntryVersion;
     const voiceConnection = await this.awaitPlaybackConnection(generation);
-    if (!voiceConnection) {
+    if (!voiceConnection || this.queueEntryVersion !== entry) {
       return;
     }
 
@@ -506,8 +613,16 @@ export default class {
       this.disconnectTimer = null;
     }
 
-    // Resume from paused state
-    if (this.status === STATUS.PAUSED && currentSong === this.nowPlaying) {
+    // A failed fresh start still needs normal unavailability/fallback handling
+    // when the listener resumes; a failed seek resumes at the saved position.
+    const freshRetry =
+      this.verificationFailure?.restartFresh &&
+      this.playbackNotice !== undefined;
+    if (
+      !freshRetry &&
+      this.status === STATUS.PAUSED &&
+      currentSong === this.nowPlaying
+    ) {
       if (this.audioPlayer && !this.pendingVolumeRebuild) {
         this.audioPlayer.unpause();
         this.status = STATUS.PLAYING;
@@ -519,20 +634,33 @@ export default class {
 
       // Disconnected, or volume mode changed while paused: recreate the stream
       if (!currentSong.isLive) {
-        return this.seek(this.getPosition());
+        return this.seekWithGeneration(
+          this.getPosition(),
+          false,
+          generation,
+          requestedAt,
+        );
       }
     }
 
-    await this.startFreshStream(voiceConnection, currentSong, generation);
+    await this.startFreshStream(
+      voiceConnection,
+      currentSong,
+      generation,
+      true,
+      requestedAt,
+    );
   }
 
   private ownsPlayback(
     generation: number,
     connection: VoiceConnection,
     song: QueuedSong,
+    entry = this.queueEntryVersion,
   ): boolean {
     return (
       generation === this.playbackGeneration &&
+      entry === this.queueEntryVersion &&
       connection === this.voiceConnection &&
       song === this.getCurrent()
     );
@@ -543,12 +671,19 @@ export default class {
     currentSong: QueuedSong,
     generation: number,
     recover = true,
+    requestedAt?: number,
   ): Promise<void> {
+    const entry = this.queueEntryVersion;
     const owns = () =>
-      this.ownsPlayback(generation, voiceConnection, currentSong);
+      this.ownsPlayback(generation, voiceConnection, currentSong, entry);
     try {
       const { seek, to } = this.trackBounds(currentSong, 0);
-      const stream = await this.getStream(currentSong, { seek, to }, owns);
+      const stream = await this.getStream(
+        currentSong,
+        { seek, to },
+        owns,
+        requestedAt,
+      );
       if (!stream) {
         return;
       }
@@ -591,6 +726,11 @@ export default class {
       }
 
       if (!recover) throw error;
+      if (error instanceof YouTubeVerificationError) {
+        this.pauseForVerification(currentSong, error, true);
+        throw error;
+      }
+      delete this.verificationFailure;
       if (
         error instanceof YtDlpMediaUnavailableError &&
         error.reason === "age-restricted" &&
@@ -600,6 +740,7 @@ export default class {
           voiceConnection,
           generation,
           owns,
+          requestedAt,
         ))
       ) {
         return;
@@ -623,7 +764,11 @@ export default class {
         "player",
         `"${currentSong.title}" failed to start, skipping to next track: ${reason}`,
       );
-      await this.forward(1);
+      try {
+        await this.forward(1, { automatic: true });
+      } finally {
+        this.refreshPlayingMessage();
+      }
     }
   }
 
@@ -632,6 +777,7 @@ export default class {
     connection: VoiceConnection,
     generation: number,
     owns: () => boolean,
+    requestedAt?: number,
   ): Promise<boolean> {
     if (
       !this.findAudioFallback ||
@@ -664,17 +810,55 @@ export default class {
       try {
         // The original media is still restricted. Fetch only the separate
         // public recording, without account cookies or local yt-dlp config.
-        await this.startFreshStream(connection, replacement, generation, false);
+        await this.startFreshStream(
+          connection,
+          replacement,
+          generation,
+          false,
+          requestedAt,
+        );
         return true;
-      } catch {
+      } catch (error) {
         if (this.ownsPlayback(generation, connection, replacement)) {
           this.queue[position] = original;
+          if (error instanceof YouTubeVerificationError) {
+            this.pauseForVerification(original, error, true);
+            throw error;
+          }
         }
         return false;
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof YouTubeVerificationError) throw error;
       return false;
     }
+  }
+
+  private pauseForVerification(
+    song: QueuedSong,
+    error: YouTubeVerificationError,
+    restartFresh = false,
+  ): void {
+    this.verificationFailure = {
+      song,
+      entry: this.queueEntryVersion,
+      message: error.message,
+      restartFresh,
+    };
+    if (restartFresh) this.positionInSeconds = 0;
+    this.status = STATUS.PAUSED;
+    this.stopTrackingPosition();
+    this.audioPlayer?.removeAllListeners(AudioPlayerStatus.Idle);
+    this.audioPlayer?.stop(true);
+    this.audioPlayer = null;
+    this.audioResource = null;
+    this.nowPlaying = song;
+    const voiceChannelId =
+      this.voiceConnection?.joinConfig?.channelId ?? this.currentChannel?.id;
+    if (voiceChannelId)
+      this.listeningSession?.prepare(voiceChannelId, song.addedInChannelId);
+    this.save();
+    this.refreshPlayingMessage();
   }
 
   pause(): void {
@@ -693,11 +877,14 @@ export default class {
     this.refreshPlayingMessage();
   }
 
-  async forward(skip: number): Promise<void> {
+  async forward(skip: number, { automatic = false } = {}): Promise<void> {
     const previousPosition = this.queuePosition;
     const previousPositionInSeconds = this.positionInSeconds;
     const previousStatus = this.status;
+    const previousSong = this.getCurrent();
+    const previousEntry = this.queueEntryVersion;
     this.manualForward(skip);
+    const destinationEntry = this.queueEntryVersion;
 
     // Advancing to a queued track (or an autoplay refill) always resumes
     // playback, so /skip and the add-and-skip path start the next song even
@@ -713,16 +900,28 @@ export default class {
         // never stopped — so restore the pre-skip position and playback state.
         const finalizedDuringAttempt =
           previousStatus !== STATUS.IDLE && this.status === STATUS.IDLE;
-        if (!finalizedDuringAttempt) {
+        const challenged = error instanceof YouTubeVerificationError;
+        // A natural completion or failed-track skip has no old stream to
+        // restore. Keep the challenged destination paused at its beginning.
+        if (
+          !finalizedDuringAttempt &&
+          this.queueEntryVersion === destinationEntry &&
+          !(automatic && challenged)
+        ) {
           this.queuePosition = previousPosition;
-          this.status = previousStatus;
-          if (previousStatus === STATUS.PLAYING) {
+          this.queueEntryVersion = previousEntry;
+          this.status = challenged ? STATUS.PAUSED : previousStatus;
+          if (challenged) {
+            this.nowPlaying = previousSong;
+            this.positionInSeconds = previousPositionInSeconds;
+          } else if (previousStatus === STATUS.PLAYING) {
             this.startTrackingPosition(previousPositionInSeconds);
           } else {
             this.positionInSeconds = previousPositionInSeconds;
           }
           this.save();
         }
+        this.refreshPlayingMessage();
         throw error;
       }
       return;
@@ -738,7 +937,12 @@ export default class {
       turnDownVolumeWhenPeopleSpeakTarget,
     } = guildSettings;
     const { voiceConnection, currentChannel } = this;
-    if (!turnDownVolumeWhenPeopleSpeak || !voiceConnection || !currentChannel) {
+    if (
+      this.selfDeaf ||
+      !turnDownVolumeWhenPeopleSpeak ||
+      !voiceConnection ||
+      !currentChannel
+    ) {
       return;
     }
 
@@ -930,6 +1134,7 @@ export default class {
 
   stop(): void {
     this.disconnect("stopped");
+    delete this.verificationFailure;
     this.queuePosition = 0;
     this.queue = [];
     this.queueEntryVersion++;
@@ -973,7 +1178,10 @@ export default class {
     const { turnDownVolumeWhenPeopleSpeak } = await getGuildSettings(
       this.guildId,
     );
-    return turnDownVolumeWhenPeopleSpeak || this.getVolume() !== 100;
+    return (
+      (!this.selfDeaf && turnDownVolumeWhenPeopleSpeak) ||
+      this.getVolume() !== 100
+    );
   }
 
   // A pass-through resource carries no VolumeTransformer, so a non-unity gain
@@ -1012,6 +1220,7 @@ export default class {
     song: QueuedSong,
     options: { seek?: number | undefined; to?: number | undefined },
     owns: () => boolean,
+    requestedAt?: number,
   ): Promise<Readable | null> {
     if (this.status === STATUS.PLAYING || this.status === STATUS.PAUSED) {
       // This stop() deliberately tears down the current stream so a new one can
@@ -1023,6 +1232,7 @@ export default class {
       this.audioPlayer?.stop(this.status === STATUS.PAUSED);
     }
 
+    this.preparingJoin = false;
     if (song.source === MediaSource.HLS) {
       return this.createReadStream({ url: song.url, cacheKey: song.url });
     }
@@ -1055,7 +1265,7 @@ export default class {
       }
     }
 
-    return this.openRemoteAudio(song, options, cacheKey, owns);
+    return this.openRemoteAudio(song, options, cacheKey, owns, requestedAt);
   }
 
   private async openRemoteAudio(
@@ -1063,6 +1273,7 @@ export default class {
     bounds: { seek?: number | undefined; to?: number | undefined },
     cacheKey: string,
     owns: () => boolean,
+    requestedAt?: number,
   ): Promise<Readable | null> {
     // The signed URL may expire between lookup and FFmpeg opening the stream.
     // Renew through the same provider, never loop on a persistent refusal.
@@ -1070,8 +1281,15 @@ export default class {
     for (const delay of delays) {
       if (delay > 0) await sleep(delay);
       if (!owns()) return null;
+      const input = await this.resolveYtDlpInput(
+        song,
+        bounds,
+        owns,
+        requestedAt,
+      );
+      if (!input || !owns()) return null;
       const { ffmpegInput, ffmpegInputOptions, shouldCacheVideo, availableAt } =
-        await this.resolveYtDlpInput(song, bounds);
+        input;
       if (availableAt !== undefined) {
         const wait = availableAt * 1000 + 1000 - Date.now();
         if (wait > 60_000) throw new Error("The media is not available yet.");
@@ -1099,22 +1317,18 @@ export default class {
   private async resolveYtDlpInput(
     song: QueuedSong,
     options: { seek?: number | undefined; to?: number | undefined },
+    owns: () => boolean,
+    requestedAt?: number,
   ): Promise<{
     ffmpegInput: string;
     ffmpegInputOptions: string[];
     shouldCacheVideo: boolean;
     availableAt: number | undefined;
-  }> {
+  } | null> {
     const ffmpegInputOptions: string[] = [];
-    const prefetched = this.prefetched;
-    const matches =
-      prefetched?.song.source === song.source &&
-      this.getCacheKey(prefetched.song) === this.getCacheKey(song);
-    const mediaSource =
-      matches && prefetched.expiresAt > Date.now() && prefetched.result
-        ? prefetched.result
-        : await this.resolveMediaSource(song);
-    if (matches) delete this.prefetched;
+    const mediaSource = await this.takePreparedMedia(song, owns, requestedAt);
+    // A stale owner cannot continue to open a stream.
+    if (!mediaSource) return null;
     const ffmpegInput = mediaSource.url;
     const shouldCacheVideo =
       !mediaSource.isLive && song.length < 30 * 60 && !options.seek;
@@ -1150,8 +1364,98 @@ export default class {
         : this.mediaResolvers.getYouTubeMediaSource(song.url);
   }
 
+  private verificationResult(
+    challenge: YouTubeVerificationError,
+  ): Verification {
+    return {
+      challenge,
+      generation: this.verificationGeneration,
+      receivedAt: performance.now(),
+    };
+  }
+
+  private rememberPreparation(
+    song: QueuedSong,
+    promise: Promise<PreparedMedia>,
+    fromJoin = false,
+  ): Preparation {
+    const pending: Preparation = {
+      expiresAt: Date.now() + PREFETCH_MAX_AGE_MS,
+      promise,
+      fromJoin,
+    };
+    this.prefetched.set(preparationKey(song), pending);
+    void promise.then((result) => {
+      pending.result = result;
+      if (result && "challenge" in result)
+        pending.expiresAt = Date.now() + PREFETCH_MAX_AGE_MS;
+    });
+    return pending;
+  }
+
+  private async fetchMediaSource(
+    song: QueuedSong,
+    owns: () => boolean,
+    requestedAt?: number,
+  ): Promise<YtDlpMediaSource> {
+    const source = await this.resolveMediaSource(song).catch(
+      (error: unknown) => {
+        if (owns() && error instanceof YouTubeVerificationError) {
+          this.rememberPreparation(
+            song,
+            Promise.resolve(this.verificationResult(error)),
+          );
+        } else if (owns() && error instanceof YtDlpMediaUnavailableError) {
+          this.prefetched.delete(preparationKey(song));
+        }
+        throw error;
+      },
+    );
+    // Only a fresh, successful explicit YouTube retry retires prior challenges.
+    if (
+      owns() &&
+      requestedAt !== undefined &&
+      song.source === MediaSource.Youtube
+    )
+      this.verificationGeneration++;
+    return source;
+  }
+
+  private async takePreparedMedia(
+    song: QueuedSong,
+    owns: () => boolean,
+    requestedAt?: number,
+  ): Promise<YtDlpMediaSource | null> {
+    const key = preparationKey(song);
+    const pending = this.prefetched.get(key);
+    if (!pending) return this.fetchMediaSource(song, owns, requestedAt);
+    const result = await pending.promise;
+    if (!owns() || this.prefetched.get(key) !== pending) return null;
+    const fresh = pending.expiresAt > Date.now();
+    if (
+      fresh &&
+      result &&
+      "challenge" in result &&
+      result.generation === this.verificationGeneration
+    ) {
+      // A button click from before the rejection cannot retry it after an
+      // acknowledgement or another queued command completes.
+      if (requestedAt !== undefined && result.receivedAt < requestedAt) {
+        return this.fetchMediaSource(song, owns, requestedAt);
+      }
+      throw result.challenge;
+    }
+    this.prefetched.delete(key);
+    return fresh && result && !("challenge" in result)
+      ? result
+      : this.fetchMediaSource(song, owns, requestedAt);
+  }
+
   prepareAudio(song: QueuedSong): void {
-    void this.prefetchAudio(song, () => true);
+    if (song.isLive || song.source === MediaSource.HLS || this.preparingJoin)
+      return;
+    this.preparingJoin = true;
+    void this.prefetchAudio(song, () => true, true);
   }
 
   private async prefetchNextSongIfDue(): Promise<void> {
@@ -1159,53 +1463,68 @@ export default class {
     const next = this.getQueue()[0];
     if (
       !current ||
+      !next ||
+      this.loopCurrentSong ||
       current.isLive ||
-      current.length - this.positionInSeconds > 60 ||
-      !next
+      current.source === MediaSource.HLS ||
+      !(current.length > 0) ||
+      current.length - this.positionInSeconds > 60
     )
       return;
+
+    for (const [key, value] of this.prefetched) {
+      const obsolete =
+        value.result &&
+        "challenge" in value.result &&
+        value.result.generation !== this.verificationGeneration;
+      if (
+        value.expiresAt <= Date.now() ||
+        (value.fromJoin && value.result === null) ||
+        obsolete
+      )
+        this.prefetched.delete(key);
+    }
+
     await this.prefetchAudio(next, () => this.getQueue()[0] === next);
   }
 
   private async prefetchAudio(
     song: QueuedSong,
     stillRelevant: () => boolean,
+    fromJoin = false,
   ): Promise<void> {
+    const key = preparationKey(song);
     if (
       song.isLive ||
       song.source === MediaSource.HLS ||
-      (this.prefetched?.song === song && this.prefetched.expiresAt > Date.now())
+      this.prefetched.has(key)
     )
       return;
-
-    const pending: {
-      song: QueuedSong;
-      expiresAt: number;
-      result?: YtDlpMediaSource;
-    } = {
-      song,
-      expiresAt: Date.now() + 10 * 60_000,
-    };
-    this.prefetched = pending;
-    try {
-      if (
-        await this.fileCache.getEntryFor(
-          this.getHashForCache(this.getCacheKey(song)),
+    const promise: Promise<PreparedMedia> = Promise.resolve()
+      .then(async (): Promise<PreparedMedia> => {
+        if (
+          await this.fileCache.getEntryFor(
+            this.getHashForCache(this.getCacheKey(song)),
+          )
         )
-      )
-        return;
-      if (this.prefetched !== pending || !stillRelevant()) return;
-      const result = await this.resolveMediaSource(song);
-      if (this.prefetched === pending && stillRelevant())
-        pending.result = result;
-    } catch {
-      // A failed speculative lookup must not interrupt current playback.
-    }
+          return null;
+        if (!stillRelevant() || this.prefetched.get(key)?.promise !== promise)
+          return null;
+        return this.resolveMediaSource(song);
+      })
+      .catch((error: unknown): PreparedMedia =>
+        error instanceof YouTubeVerificationError
+          ? this.verificationResult(error)
+          : null,
+      );
+    this.rememberPreparation(song, promise, fromJoin);
+    await promise;
   }
 
-  private startTrackingPosition(initalPosition?: number): void {
-    if (initalPosition !== undefined) {
-      this.positionInSeconds = initalPosition;
+  private startTrackingPosition(initialPosition?: number): void {
+    delete this.verificationFailure;
+    if (initialPosition !== undefined) {
+      this.positionInSeconds = initialPosition;
     }
 
     if (this.playPositionInterval) {
@@ -1397,6 +1716,8 @@ export default class {
       newState.status === AudioPlayerStatus.Idle &&
       this.status === STATUS.PLAYING
     ) {
+      this.stopTrackingPosition();
+      this.positionInSeconds = 0;
       await this.seek(0);
       return;
     }
@@ -1423,8 +1744,8 @@ export default class {
       logger.debug("player", "track ended, advancing to next");
       // forward() advances to the next song, refills via autoplay, or finishes
       // the queue. Announce only when something is actually playing afterwards.
-      await this.forward(1);
-      if (!this.getCurrent()) {
+      await this.forward(1, { automatic: true });
+      if (!this.getCurrent() || this.status !== STATUS.PLAYING) {
         return;
       }
 
@@ -1522,6 +1843,8 @@ export default class {
   private async finishQueue(): Promise<void> {
     logger.info("player", "reached end of queue");
     this.playbackGeneration++;
+    this.preparingJoin = false;
+    this.prefetched.clear();
     this.stopTrackingPosition();
     this.listeningSession?.endTrack("completed");
     this.historySong = null;

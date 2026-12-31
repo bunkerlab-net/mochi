@@ -134,7 +134,7 @@ Mochi uses public YouTube access by default. The Docker image includes Node 26 f
 
 ### Shared player and listening history
 
-Mochi adds shared controls to an eligible public queue reply. Ephemeral queue replies stay private. Controls follow the server’s existing playback permissions, and the session history stays in the channel where the player was posted. `PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS` controls progress updates (positive whole seconds; default `5`).
+Mochi adds shared controls to an eligible public queue reply. Ephemeral queue replies stay private. Controls follow the server’s existing playback permissions, and public session recaps are disabled by default. Set `SESSION_RECAP=true` and restart if you want the historical playback summary posted in the original player channel. `PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS` controls progress updates (positive whole seconds; default `5`).
 
 Listening history is stored in the same local SQLite database as settings and saved queues. Startup applies an additive Drizzle migration and recovers interrupted sessions; no database reset, Prisma, or separate database server is required. Keep the existing data volume when upgrading.
 
@@ -205,6 +205,8 @@ Configure Mochi to automatically duck the volume while people are speaking:
 - `/config set reduce-vol-when-voice true` — enable automatic volume reduction
 - `/config set reduce-vol-when-voice false` — disable it
 - `/config set reduce-vol-when-voice-target <volume>` — target volume percentage while people speak (0–100, default 20)
+
+Set `BOT_DEAFEN=true` and restart Mochi to join voice channels deafened. Speech detection and automatic volume reduction are disabled while deafened; each server’s settings are preserved when you unset it or set it to `false` and restart.
 
 ### ffmpeg path
 

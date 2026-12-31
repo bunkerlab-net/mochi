@@ -37,6 +37,8 @@ const CONFIG_MAP = {
     process.env["PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS"] ?? 5,
   ),
   CACHE_LIMIT_IN_BYTES: xbytes.parseSize(process.env["CACHE_LIMIT"] ?? "2GB"),
+  BOT_DEAFEN: process.env["BOT_DEAFEN"] === "true",
+  SESSION_RECAP: process.env["SESSION_RECAP"] === "true",
   BOT_STATUS: process.env["BOT_STATUS"] ?? "online",
   BOT_ACTIVITY_TYPE: process.env["BOT_ACTIVITY_TYPE"] ?? "LISTENING",
   BOT_ACTIVITY_URL: process.env["BOT_ACTIVITY_URL"] ?? "",
@@ -73,6 +75,8 @@ export default class Config {
   readonly CACHE_DIR!: string;
   readonly PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS!: number;
   readonly CACHE_LIMIT_IN_BYTES!: number;
+  readonly BOT_DEAFEN!: boolean;
+  readonly SESSION_RECAP!: boolean;
   readonly BOT_STATUS!: PresenceStatusData;
   readonly BOT_ACTIVITY_TYPE!: Exclude<ActivityType, ActivityType.Custom>;
   readonly BOT_ACTIVITY_URL!: string;

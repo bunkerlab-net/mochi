@@ -314,6 +314,20 @@ export const updateYtDlp = async (): Promise<YtDlpUpdateResult> => {
   };
 };
 
+// Verification is not a per-track unavailability or a format failure. Never
+// include yt-dlp's extractor instructions, credentials, or URLs in the notice.
+export class YouTubeVerificationError extends Error {
+  constructor() {
+    super(
+      "YouTube requires verification. Ask the bot owner to check YouTube access, then try /resume.",
+    );
+    this.name = "YouTubeVerificationError";
+  }
+}
+
+const isYouTubeVerification = (detail: string) =>
+  /sign in to confirm you(?:['’]re| are) not a bot/i.test(detail);
+
 export class YtDlpMediaUnavailableError extends Error {
   constructor(
     message: string,
@@ -340,6 +354,7 @@ const extractMediaSource = async (
   url: string,
   extraArgs: string[],
   authenticated = false,
+  youtube = false,
 ): Promise<YtDlpMediaSource> => {
   logger.debug("yt-dlp", `resolving media source for ${url}`);
 
@@ -374,6 +389,7 @@ const extractMediaSource = async (
     } catch (error: unknown) {
       if (
         !isExecaError(error) ||
+        (youtube && isYouTubeVerification(getExecaErrorMessage(error))) ||
         !/Requested format is not available/i.test(error.stderr ?? "")
       ) {
         throw error;
@@ -405,6 +421,8 @@ const extractMediaSource = async (
     if (isExecaError(error)) {
       const detail =
         error.stderr?.trim() ?? error.shortMessage ?? "Unknown yt-dlp error";
+      if (youtube && isYouTubeVerification(getExecaErrorMessage(error)))
+        throw new YouTubeVerificationError();
       const reason = classifyUnavailable(detail);
       if (authenticated) {
         // The process command and error detail can include authentication data.
@@ -470,6 +488,8 @@ export const getYouTubeMediaSource = async (
     return extractMediaSource(
       url,
       useCookies ? args : [...args, "--ignore-config", "--no-cookies"],
+      false,
+      allowedHost,
     );
   }
 
@@ -483,9 +503,14 @@ export const getYouTubeMediaSource = async (
       url,
       [...args, "--cookies", cookieFile],
       true,
+      true,
     );
   } catch (error) {
-    if (error instanceof YtDlpMediaUnavailableError) throw error;
+    if (
+      error instanceof YtDlpMediaUnavailableError ||
+      error instanceof YouTubeVerificationError
+    )
+      throw error;
     // eslint-disable-next-line preserve-caught-error -- The original error can contain authentication data.
     throw new Error("Authenticated YouTube media extraction failed.");
   } finally {
